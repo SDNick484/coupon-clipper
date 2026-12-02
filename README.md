@@ -10,10 +10,21 @@ The design is in
 [`docs/superpowers/specs/2026-12-02-coupon-clipper-design.md`](docs/superpowers/specs/2026-12-02-coupon-clipper-design.md).
 What's known about Safeway's private web API is in [`docs/safeway-api.md`](docs/safeway-api.md).
 
-Status: early. The server (schema, migrations, CSV import, auth, ingest and read APIs, and
-scoring), the installer, the extension (session check, receipt sync, offer sync, and paced
-clipping of allowlisted offers), and the MCP sidecar are here. Price-type offers are still to
-come.
+Status: v1 is built and not yet run against the live site. The server (schema, migrations, CSV
+import, auth, ingest and read APIs, and scoring), the installer, the extension (session check,
+receipt sync, offer sync, paced clipping of allowlisted offers, and price-type offers recorded as
+price observations), and the MCP sidecar are here. A store price lookup is not: see
+`docs/safeway-api.md`.
+
+## Start here
+
+1. [`docs/deploy.md`](docs/deploy.md): install on the app host, the Cloudflare tunnel route and
+   Access application, and the extension's LAN and away-from-home settings.
+2. [`docs/extension-install.md`](docs/extension-install.md): load the Chrome extension, step by
+   step for Gentoo and for Windows 11.
+3. [`docs/end-to-end.md`](docs/end-to-end.md): the check to run once. It also settles what the
+   code could not test against the real Safeway site.
+4. [`docs/mcp-setup.md`](docs/mcp-setup.md): let Claude read the data.
 
 ## Layout
 
@@ -50,6 +61,9 @@ mcp/                        read-only MCP sidecar, Python 3.12, package coupon_c
   tests/                    pytest
 deploy/                     installer, OpenRC scripts, and conf.d templates for both services
 docs/api.md                 every HTTP route and the auth rule
+docs/deploy.md              installing on the app host, tunnel and Access, the extension's address
+docs/extension-install.md   loading the extension on Gentoo and Windows 11
+docs/end-to-end.md          the one-time check, and the open questions it settles
 docs/mcp-setup.md           the sidecar: tools, settings, tunnel route, Access, rollback
 ```
 
