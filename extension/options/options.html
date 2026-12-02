@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Coupon Clipper options</title>
+  <link rel="stylesheet" href="../ui.css">
+</head>
+<body>
+  <main>
+    <h1>Coupon Clipper options</h1>
+    <form id="form" novalidate>
+      <label for="serverUrl">Server URL</label>
+      <input id="serverUrl" type="url" placeholder="https://app.example.com">
+      <div class="hint">The LAN address at home, or the public hostname away from home.</div>
+      <div class="field-error" id="serverUrl-error"></div>
+
+      <label for="machine">Machine label</label>
+      <input id="machine" type="text" placeholder="laptop">
+      <div class="hint">Names this browser in run records and the run lease, for example "laptop" or "desktop". Use a different label on each machine.</div>
+      <div class="field-error" id="machine-error"></div>
+
+      <label for="accessClientId">Access service token client ID (optional)</label>
+      <input id="accessClientId" type="text" autocomplete="off">
+      <label for="accessClientSecret">Access service token secret (optional)</label>
+      <input id="accessClientSecret" type="password" autocomplete="off">
+      <div class="hint" id="secret-hint">Only needed away from the LAN. Stored in this browser only (chrome.storage.local), never synced.</div>
+      <div class="field-error" id="accessClientId-error"></div>
+
+      <label><input id="enabled" type="checkbox"> Run automatically (alarms and browser start-up)</label>
+
+      <p>
+        <button id="save" type="submit">Save</button>
+        <button id="clear-token" type="button">Clear token</button>
+      </p>
+      <p id="status" role="status"></p>
+    </form>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

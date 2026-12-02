@@ -39,6 +39,22 @@ jobs:
       - name: Test
         run: .venv/bin/python -m pytest server
 
+  extension:
+    name: Extension tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The same command as the verification gate in CLAUDE.md. No dependencies, no build step.
+      # A quoted glob, because Node 22 treats a bare directory argument as a file to run.
+      - name: Test
+        run: node --test 'extension/**/*.test.js'
+
   deploy-checks:
     name: Installer checks
     runs-on: ubuntu-24.04

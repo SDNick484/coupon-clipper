@@ -1,0 +1,7 @@
+{
+  "receipts": [
+    {"transactionId": "900000000101", "transactionDate": "2026-11-20", "transactionTime": "06:57 PM", "storeId": "9999", "itemCount": 2, "regularTotal": "14.98", "discountTotal": "2.00", "finalTotal": "12.98", "tax": "0", "basketDiscounts": ""},
+    {"transactionId": "900000000102", "transactionDate": "2026-11-27", "transactionTime": "10:05 AM", "storeId": "9999", "itemCount": 1, "regularTotal": "4.50", "discountTotal": "0.00", "finalTotal": "4.50", "tax": "0.6", "basketDiscounts": "Calculated:0.50"},
+    {"transactionId": "900000000103", "transactionDate": "2026-12-01", "transactionTime": "12:05 AM", "storeId": "9999", "itemCount": 1, "regularTotal": "3.00", "discountTotal": "0.00", "finalTotal": "3.00", "tax": "0"}
+  ]
+}

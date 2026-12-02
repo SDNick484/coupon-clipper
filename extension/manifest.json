@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Coupon Clipper",
+  "version": "0.1.0",
+  "description": "Runs inside your signed-in Safeway session, syncs receipts to your own Coupon Clipper server, and (soon) clips digital coupons.",
+  "minimum_chrome_version": "116",
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Coupon Clipper",
+    "default_popup": "popup/popup.html"
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "permissions": ["alarms", "storage", "scripting"],
+  "host_permissions": ["https://www.safeway.com/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"]
+}

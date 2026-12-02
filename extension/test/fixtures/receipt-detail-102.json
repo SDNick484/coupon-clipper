@@ -1,0 +1,6 @@
+{
+  "transactionId": "900000000102",
+  "items": [
+    {"upc": "000000002002", "name": "Item name not found", "quantity": 1, "weightItem": false, "regularPrice": "4.50", "discount": "0.00", "reducedPrice": "4.50"}
+  ]
+}
