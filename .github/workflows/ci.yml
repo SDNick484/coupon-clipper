@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The same commands as the verification gate in CLAUDE.md.
+      - name: Install
+        run: |
+          python3.12 -m venv .venv
+          .venv/bin/pip install -e "server[dev]"
+
+      - name: Lint
+        run: .venv/bin/python -m ruff check server
+
+      - name: Format
+        run: .venv/bin/python -m ruff format --check server
+
+      - name: Test
+        run: .venv/bin/python -m pytest server

@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local databases
+*.db
+*.db-wal
+*.db-shm
+
+# Real purchase-history exports never enter the repo (test fixtures live under server/tests/).
+/*.csv
+/data/**/*.csv
+
+# Instance values for the installer
+deploy/deploy.env
+
+# Local worktrees and agent scratch space
+.worktrees/
+.queue/
