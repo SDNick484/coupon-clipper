@@ -5,6 +5,7 @@ import {
   ALARM_RUN,
   ALARM_STARTUP,
   RUN_PERIOD_MINUTES,
+  SITE_HEADERS_WAIT_MS,
   VENDOR_SAFEWAY,
 } from './lib/constants.js';
 import { createQueue } from './lib/queue.js';
@@ -13,6 +14,7 @@ import { shouldRunNow } from './lib/schedule.js';
 import { createServerClient } from './lib/server-client.js';
 import { withSafewayTab } from './lib/session-tab.js';
 import { loadSettings, missingSettings, serverOriginPattern } from './lib/settings.js';
+import { SITE_HEADER_URLS, createSiteHeaderCapture } from './lib/site-headers.js';
 import { createState } from './lib/state.js';
 import { createStore } from './lib/store.js';
 import { createSafewayAdapter } from './vendors/safeway.js';
@@ -20,6 +22,9 @@ import { createSafewayAdapter } from './vendors/safeway.js';
 const store = createStore(chrome.storage.local);
 const state = createState(store);
 const queue = createQueue(store);
+// Safeway's fixed site headers, seen in the page's own requests. Observe only: nothing is
+// blocked or changed. Kept in chrome.storage.session (memory only) so a restarted worker has them.
+const siteHeaders = createSiteHeaderCapture({ store: createStore(chrome.storage.session) });
 let running = false;
 
 function setBadge(status) {
@@ -82,7 +87,14 @@ async function startRun(trigger) {
       queue,
       state,
       withAdapter: (fn) =>
-        withSafewayTab(chrome, (exec) => fn(createSafewayAdapter({ exec }))),
+        withSafewayTab(chrome, (exec) =>
+          fn(
+            createSafewayAdapter({
+              exec,
+              siteHeaders: () => siteHeaders.get({ waitMs: SITE_HEADERS_WAIT_MS }),
+            }),
+          ),
+        ),
       now: () => new Date(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       random: Math.random,
@@ -99,6 +111,14 @@ async function startRun(trigger) {
     running = false;
   }
 }
+
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (details) => {
+    siteHeaders.observe(details);
+  },
+  { urls: SITE_HEADER_URLS },
+  ['requestHeaders'],
+);
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_RUN) void startRun('alarm');

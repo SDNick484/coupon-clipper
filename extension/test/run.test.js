@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { performRun } from '../lib/run.js';
 import { ServerHttpError } from '../lib/server-client.js';
-import { batchReceipts } from '../lib/steps.js';
+import { batchReceipts, receiptsStep, sessionStep } from '../lib/steps.js';
 import { fakeServer, makeDeps, stubAdapter } from './helpers.js';
 
 test('only unknown receipt IDs are fetched and pushed', async () => {
@@ -32,12 +32,21 @@ test('a first sync fetches every receipt, pushes them in one request, and posts 
   assert.match(record.started_at, /Z$/);
   // The lease is claimed first, the run record is sent last, and the lease is released after.
   const order = server.calls.map((c) => c.name);
-  assert.deepEqual(order, ['acquireLease', 'knownReceiptIds', 'postReceipts', 'postRun', 'releaseLease']);
+  // Offers and clip events go between the receipts and the run record.
+  assert.deepEqual(order, [
+    'acquireLease',
+    'knownReceiptIds',
+    'postReceipts',
+    'postOffers',
+    'postClipEvents',
+    'postRun',
+    'releaseLease',
+  ]);
   assert.equal(result.outcome, 'ran');
 });
 
 test('a run waits a random 0.3 to 0.8 s between receipt detail calls, not before the first', async () => {
-  const { deps, clock } = makeDeps();
+  const { deps, clock } = makeDeps({ steps: [sessionStep, receiptsStep] });
   await performRun(deps);
   // three receipts, so two pauses; random() is 0.5 in the helpers: 300 + 0.5 * 500
   assert.deepEqual(clock.sleeps, [550, 550]);
@@ -121,18 +130,24 @@ test('the queue is sent, clip events before the run record that covers them, on 
   const down = fakeServer({ down: true });
   const shared = makeDeps({ server: down });
   await performRun(shared.deps);
-  assert.equal(await shared.deps.queue.size(), 1);
+  // Four allowlisted unclipped offers in the fixture were clipped and their events queued,
+  // then the run record.
+  assert.deepEqual((await shared.deps.queue.items()).map((i) => i.type), [
+    'clip_event', 'clip_event', 'clip_event', 'clip_event', 'run',
+  ]);
 
   const up = fakeServer({ known: ['900000000101', '900000000102', '900000000103'] });
-  const { deps } = makeDeps({ server: up, area: shared.area });
+  const { deps } = makeDeps({ server: up, area: shared.area, adapter: stubAdapter({ offers: [] }) });
   await performRun(deps);
   assert.deepEqual(up.calls.map((c) => c.name), [
     'acquireLease',
-    'postRun', // the queued record from the run that could not reach the server
+    'postClipEvents', // the queued events from the run that could not reach the server
+    'postRun', // and its record, after the events it covers
     'knownReceiptIds',
     'postRun',
     'releaseLease',
   ]);
+  assert.equal(up.named('postClipEvents')[0].args[2].length, 4);
   assert.equal(await deps.queue.size(), 0);
 });
 
@@ -215,7 +230,7 @@ test('the receipt stop rule ends the step after five failures in a row', async (
       throw new Error('HTTP 429');
     },
   };
-  const { deps } = makeDeps({ adapter });
+  const { deps } = makeDeps({ adapter, steps: [sessionStep, receiptsStep] });
   const result = await performRun(deps);
   assert.equal(adapter.calls.length, 5);
   assert.match(result.record.errors.at(-1).message, /stopped after 5 failures in a row/);

@@ -9,7 +9,7 @@ import {
   ServerHttpError,
   ServerUnreachableError,
 } from '../lib/server-client.js';
-import { normalizeReceipt, normalizeReceiptHeader } from '../vendors/safeway-normalize.js';
+import { normalizeOfferList, normalizeReceipt, normalizeReceiptHeader } from '../vendors/safeway-normalize.js';
 
 export function fixture(name) {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -71,9 +71,18 @@ export function fakeServer({ known = [], down = false, leaseHeldBy = null } = {}
         for (const r of receipts) server.known.add(r.receipt_id);
         return { receipts_new: receipts.length, receipts_skipped: 0, line_items_new: 0 };
       }),
-    postOffers: (vendor, offers) => call('postOffers', [vendor, offers], () => ({})),
+    offersPosted: [],
+    eventsPosted: [],
+    postOffers: (vendor, offers) =>
+      call('postOffers', [vendor, offers], () => {
+        server.offersPosted.push(offers);
+        return { offers_seen: offers.length };
+      }),
     postClipEvents: (vendor, machine, events) =>
-      call('postClipEvents', [vendor, machine, events], () => ({ events_new: events.length })),
+      call('postClipEvents', [vendor, machine, events], () => {
+        server.eventsPosted.push(...events);
+        return { events_new: events.length, events_duplicate: 0 };
+      }),
     acquireLease: (vendor, machine) =>
       call('acquireLease', [vendor, machine], () => {
         if (server.leaseHeldBy) {
@@ -98,9 +107,31 @@ function defaultDetails(id) {
   };
 }
 
-// A vendor adapter stub that serves the synthetic receipt fixtures. `getReceipt` calls are
-// recorded. `failFor` makes getReceipt throw for those IDs.
-export function stubAdapter({ signedIn = true, receiptIds, failFor = [], details = defaultDetails } = {}) {
+export function fixtureOffers() {
+  return normalizeOfferList(fixture('offer-list.json')).offers;
+}
+
+// Synthetic normalized offers: n unclipped offers of one program, IDs from 2000000.
+export function manyOffers(n, program = 'MF') {
+  return Array.from({ length: n }, (_, i) => ({
+    offer_id: String(2000000 + i),
+    program,
+    status: 'unclipped',
+  }));
+}
+
+// A vendor adapter stub that serves the synthetic receipt and offer fixtures. `getReceipt` and
+// `clip` calls are recorded in `calls`. `failFor` makes getReceipt throw for those IDs.
+// `clipResult(offer, n)` decides each clip's result (n counts clips from 0); every clip
+// succeeds by default.
+export function stubAdapter({
+  signedIn = true,
+  receiptIds,
+  failFor = [],
+  details = defaultDetails,
+  offers = fixtureOffers(),
+  clipResult = () => ({ ok: true }),
+} = {}) {
   const list = fixture('receipt-list.json').receipts.map(normalizeReceiptHeader);
   const headers = receiptIds ? list.filter((h) => receiptIds.includes(h.receipt_id)) : list;
   const adapter = {
@@ -121,6 +152,18 @@ export function stubAdapter({ signedIn = true, receiptIds, failFor = [], details
       const header = headers.find((h) => h.receipt_id === id);
       const raw = details(id);
       return normalizeReceipt(raw, header);
+    },
+    async listOffers() {
+      adapter.calls.push('listOffers');
+      if (offers instanceof Error) throw offers;
+      return structuredClone(offers);
+    },
+    clipped: [],
+    async clip(offer) {
+      adapter.calls.push(`clip:${offer.offer_id}`);
+      const n = adapter.clipped.length;
+      adapter.clipped.push(offer.offer_id);
+      return clipResult(offer, n);
     },
   };
   return adapter;

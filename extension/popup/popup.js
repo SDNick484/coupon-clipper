@@ -66,6 +66,9 @@ async function render() {
     'Clipped',
     counts ? `${counts.offers_clipped} this run (${s.totals.offers_clipped} total)` : '0',
   );
+  if (counts && counts.clip_failures > 0) {
+    row(facts, 'Clip failures', `${counts.clip_failures} this run`, 'warn');
+  }
   if (s.lastRun) row(facts, 'Last run', `${s.lastRun.status}, ${when(s.lastRun.endedAt)}`);
 
   if (s.lastRun && s.lastRun.errors.length > 0) {

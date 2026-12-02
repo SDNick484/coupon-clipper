@@ -8,7 +8,9 @@ const manifest = JSON.parse(readFileSync(new URL('manifest.json', root), 'utf8')
 test('the manifest is MV3 with only the permissions the design allows', () => {
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.host_permissions, ['https://www.safeway.com/*']);
-  assert.deepEqual([...manifest.permissions].sort(), ['alarms', 'scripting', 'storage']);
+  // webRequest observes (never blocks or changes) the page's own requests to safeway.com, to
+  // read the site's fixed headers at runtime (lib/site-headers.js). No webRequestBlocking.
+  assert.deepEqual([...manifest.permissions].sort(), ['alarms', 'scripting', 'storage', 'webRequest']);
   // The server origin is requested at runtime from the options page, not granted up front.
   assert.ok(manifest.optional_host_permissions.length > 0);
 });
@@ -33,7 +35,7 @@ test('popup and options pages load only their own scripts, so the default extens
 });
 
 test('the extension never asks to sign in: no credential or login handling in the sources', () => {
-  for (const file of ['background.js', 'lib/run.js', 'lib/steps.js', 'vendors/safeway.js']) {
+  for (const file of ['background.js', 'lib/run.js', 'lib/steps.js', 'lib/site-headers.js', 'vendors/safeway.js']) {
     const text = readFileSync(new URL(file, root), 'utf8');
     assert.doesNotMatch(text, /\/login|signin\b|\.password|type=["']password/i, file);
   }

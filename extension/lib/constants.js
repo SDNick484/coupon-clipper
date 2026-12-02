@@ -21,7 +21,24 @@ export const MAX_ERROR_MESSAGE = 500;
 export const CONSECUTIVE_FAILURE_STOP = 5; // design 5.4 stop rule, also used for receipt detail
 export const DETAIL_PAUSE_MS = [300, 800]; // random pause between Safeway detail calls
 
+// Clipping (design 5.4 step 4). Only these offer programs are ever clipped; everything else is
+// recorded and left alone. This is how points-spending offers are kept out: by allowlist, not by
+// trying to recognize them. Mirrors CLIP_ALLOWLIST in server/coupon_clipper/ingest.py.
+export const CLIP_ALLOWLIST = Object.freeze({ safeway: Object.freeze(['SC', 'MF', 'PD']) });
+export const CLIP_PAUSE_MS = [300, 800]; // random pause before each clip
+export const CLIP_BATCH_SIZE = 12; // after every 12 clips...
+export const CLIP_BATCH_PAUSE_MS = [15000, 25000]; // ...a longer random pause
+// No clip budget: no cap is known (design 5.4). The stop rule is CONSECUTIVE_FAILURE_STOP.
+
+export const MAX_OFFERS_PER_SNAPSHOT = 5000; // server list limit; the snapshot is one request
+export const OFFERS_BODY_BUDGET_BYTES = 1_900_000; // server body limit is 2 MiB
+
 export const SAFEWAY_ORIGIN = 'https://www.safeway.com';
+// The page a run opens when the owner has no safeway.com tab. The coupons page makes the
+// site's own offer call, which is where the fixed site headers are seen (lib/site-headers.js).
+export const SAFEWAY_SESSION_URL = `${SAFEWAY_ORIGIN}/foru/coupons-deals.html`;
+// How long the offer and clip calls wait for the site headers to be seen in the page's traffic.
+export const SITE_HEADERS_WAIT_MS = 15000;
 export const SESSION_SETTLE_MS = 4000; // let the page's own session refresh finish
 export const TAB_LOAD_TIMEOUT_MS = 45000;
 
