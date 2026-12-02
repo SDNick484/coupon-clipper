@@ -9,7 +9,7 @@ from collections.abc import Mapping
 
 from flask import Flask
 
-from coupon_clipper import auth, config, db, health
+from coupon_clipper import auth, config, db, health, ingest
 
 # Global ceiling on request bodies. Routes that need less check their own limit.
 MAX_CONTENT_LENGTH = 4 * 1024 * 1024
@@ -28,5 +28,6 @@ def create_app(test_config: Mapping[str, object] | None = None) -> Flask:
 
     # One blueprint per area, one line each.
     app.register_blueprint(health.bp)
+    app.register_blueprint(ingest.bp)
 
     return app
