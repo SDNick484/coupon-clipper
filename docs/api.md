@@ -255,3 +255,212 @@ Required: `vendor`, `machine`, `started_at`, and `status`. `ended_at` may not be
 
 A new record is 201 `{"run_id": 7, "duplicate": false}`; the same machine and start time
 again is 200 `{"run_id": 7, "duplicate": true}` and changes nothing.
+
+## Read
+
+Used by the MCP sidecar and the status page (design sections 6.5 and 7). All are `GET`, never
+write, and follow the auth rule above. Every one takes `vendor` (default `safeway`); an
+unknown vendor is refused with 400 `{"error": "unknown vendor"}`. Any other bad argument is a
+400 with an `error` message.
+
+Prices are integer cents per unit: per item, or per pound when `unit` is `lb`. Server
+timestamps are UTC ISO 8601 ending in `Z`; `last_bought` is a store-local date.
+
+### Freshness
+
+`summary` and `deals` carry a `freshness` object. A good run is one with status `ok` or
+`clip_errors`. Data is **stale** when there has been no good run, or the last one ended more
+than 7 days ago. `warnings` lists the problems, most important first (stale, then signed out,
+then 5 or more clip failures in a row), so a caller can lead with them. `ok` is true when there
+are none.
+
+```json
+{
+  "ok": false,
+  "stale": true,
+  "stale_after_days": 7,
+  "last_good_run": {"machine": "laptop", "started_at": "2026-11-20T18:00:00Z",
+                    "ended_at": "2026-11-20T18:04:00Z", "status": "ok"},
+  "last_good_run_age_days": 9.1,
+  "last_run": {"machine": "desktop", "started_at": "2026-11-29T08:00:00Z",
+               "ended_at": "2026-11-29T08:00:05Z", "status": "signed_out"},
+  "signed_out": true,
+  "clip_failure_streak": 0,
+  "last_clip_error": null,
+  "warnings": [
+    "Data is stale: the last good run was 9.1 days ago (2026-11-20, on laptop). Deals may have changed since.",
+    "Safeway signed the account out (run at 2026-11-29T08:00:00Z on desktop). Sign in to safeway.com in Chrome so runs can resume."
+  ]
+}
+```
+
+### Deals
+
+A deal is a current offer or sale price matched to the household's purchase history, in tiers:
+`product` (the offer names the product's brand and its words, the vendor lists it as
+qualifying, or a price observation from the last 7 days exists), `brand` (the offer's brand or
+name is a brand the household buys), and `department` (the offer's category is a department on
+at least 20% of the household's trips in the last year). A coupon on a sale price for the same
+product is one deal with the combined savings. Whole-order and spend-over-time offers are
+**basket offers**, not deals.
+
+```json
+{
+  "id": "product:bpn:100000001",
+  "tier": "product",
+  "product": {"id": 12, "name": "Example Diet Cola 12 Pack", "unit": "each"},
+  "brand": "Example",
+  "department": "Beverages",
+  "deal_text": "sale $6.99 + $1.00 OFF",
+  "sale_price_cents": 699,
+  "current_price_cents": 599,
+  "usual_price_cents": 899,
+  "unit": "each",
+  "savings_cents": 300,
+  "savings_pct": 0.334,
+  "times_bought": 3,
+  "times_bought_all": 3,
+  "last_bought": "2026-11-21",
+  "expires": "2026-12-08T06:59:59Z",
+  "clipped": false,
+  "offers": [
+    {"vendor_offer_id": "1000001", "program": "PD", "name": "Example Diet Cola 12 Pack",
+     "value_text": "$6.99 Each", "status": "unclipped", "ends_at": "2026-12-08T06:59:59Z"},
+    {"vendor_offer_id": "1000002", "program": "MF", "name": "Example Diet Cola",
+     "value_text": "$1.00 OFF", "status": "clipped", "ends_at": null}
+  ],
+  "score": 93.5,
+  "why": "On sale for $6.99, plus $1.00 off with the coupon: $5.99, against the $8.99 you usually pay (33% less). Bought 3 times in the last year, last on 2026-11-21."
+}
+```
+
+- `times_bought` counts receipts in the last 365 days; `times_bought_all` counts every receipt.
+- `savings_cents` is per typical purchase: one item, or the typical weight for items sold by
+  the pound. `savings_cents`, `savings_pct`, and `current_price_cents` are null when the offer
+  has no dollar value (for example "Earn 10X Points").
+- `product` is null for `brand` and `department` deals, which are about one offer each.
+- `clipped` is true when every offer in the deal is clipped.
+- `score` is `100 * value * frequency * tier`: value is the larger of `savings_pct / 0.25` and
+  `savings_cents / 300` (capped at 3), frequency is `0.4 + 0.6 * min(1, times_bought / 6)`, and
+  tier is 1.0, 0.6, or 0.3. See `server/coupon_clipper/scoring.py`.
+
+### Basket offers
+
+```json
+{
+  "vendor_offer_id": "1000003",
+  "kind": "whole_order",
+  "name": "$10 Off Your Purchase of $75 or More",
+  "value_text": "$10.00 OFF",
+  "value_cents": 1000,
+  "threshold_cents": 7500,
+  "typical_trip_cents": 8000,
+  "within_reach": true,
+  "progress": null,
+  "expires": "2026-12-08T06:59:59Z",
+  "clipped": true,
+  "score": 10.0,
+  "why": "$10.00 off when you spend $75.00. Your typical trip is $80.00, so this is within reach."
+}
+```
+
+`kind` is `whole_order` (Safeway `WOD_OR_POD` with subtype `WOD`) or `continuity` (spend over
+several trips, with `progress` `{value, target, units}`). Online-only offers are left out. The
+typical trip is the median receipt total over the last year. Basket offers rank by
+`value * min(1, typical_trip / threshold)^2`; `within_reach` is null for continuity offers or
+when either amount is unknown.
+
+### `GET /api/v1/summary`
+
+What `get_trip_summary` returns.
+
+```json
+{
+  "vendor": "safeway",
+  "generated_at": "2026-12-02T16:00:00Z",
+  "as_of": "2026-12-02T14:04:00Z",
+  "freshness": {"ok": true, "stale": false, "...": "..."},
+  "top_deals": [{"...": "a deal"}],
+  "basket_offers": [{"...": "a basket offer"}],
+  "counts": {"clipped_this_week": 41, "clipped_total": 388, "offers_available": 397}
+}
+```
+
+- `as_of` is when the last good run ended, or null if there has been none.
+- `top_deals` holds 2 to 5 deals: every deal scoring 30 or more, up to 5, topped up to 2 with
+  the next best if fewer qualify. It is empty only when there are no deals at all.
+- `counts`: `clipped_this_week` is distinct offers clipped successfully in the last 7 days,
+  `clipped_total` is current offers that are clipped, and `offers_available` is current offers
+  (not expired, started, and not past their end).
+
+### `GET /api/v1/deals`
+
+Ranked deals, best first.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `q` | none | Every word must appear in the product name, brand, department, or an offer's name or value (plurals match singulars). At most 100 characters. |
+| `department` | none | Exact department name, any case. |
+| `tier` | none | `product`, `brand`, or `department`. |
+| `limit` | 20 | 1 to 100. |
+
+```json
+{"vendor": "safeway", "generated_at": "2026-12-02T16:00:00Z", "freshness": {"...": "..."},
+ "total": 14, "deals": [{"...": "a deal"}]}
+```
+
+`total` counts the deals that matched before `limit`.
+
+### `GET /api/v1/clips`
+
+Clip activity in the last `days` days (1 to 90, default 7).
+
+```json
+{
+  "vendor": "safeway",
+  "days": 7,
+  "since": "2026-11-25T16:00:00Z",
+  "counts": {"clipped": 41, "failed": 1, "runs": 6},
+  "failure_streak": 0,
+  "clipped": [{"vendor_offer_id": "1000002", "name": "Example Diet Cola", "value_text": "$1.00 OFF",
+               "clipped_at": "2026-12-02T14:02:11Z", "machine": "laptop"}],
+  "failures": [{"vendor_offer_id": "1000009", "name": null, "value_text": null,
+                "clipped_at": "2026-12-01T14:03:00Z", "machine": "laptop",
+                "http_status": 429, "error": "too many requests"}],
+  "runs": [{"machine": "laptop", "started_at": "2026-12-02T14:00:00Z", "ended_at": "2026-12-02T14:04:00Z",
+            "status": "ok", "extension_version": "0.1.0", "receipts_new": 1, "offers_seen": 397,
+            "offers_clipped": 12, "clip_failures": 0, "prices_observed": 0}],
+  "truncated": false
+}
+```
+
+Lists are newest first and hold at most 500 entries each; `truncated` is true when any was cut.
+`name` and `value_text` are null when the event's offer is not stored. `failure_streak` is the
+number of most recent clip events, at any time, that failed in a row.
+
+### `GET /api/v1/products?q=`
+
+"How often do I buy X". `q` is required (at most 100 characters, with at least one letter or
+digit); every word must appear in the product's name, brand, or department. `limit` is 1 to
+100, default 20. Fees, deposits, and donations are not products. Most often bought first.
+
+```json
+{
+  "vendor": "safeway",
+  "query": "cola",
+  "total": 1,
+  "products": [{"id": 12, "name": "Example Diet Cola 12 Pack", "brand": "Example",
+                "department": "Beverages", "times_bought": 3, "times_bought_all": 5,
+                "last_bought": "2026-11-21", "usual_price_cents": 749,
+                "regular_price_cents": 899, "unit": "each", "units_bought": 6}]
+}
+```
+
+`usual_price_cents` is the median price paid per unit after discounts (per pound for weight
+items), and `regular_price_cents` the median before them. `units_bought` is a count, or pounds
+for weight items.
+
+### `GET /`
+
+The read-only status page, as HTML: any freshness warnings, counts, the top 10 deals with their
+reasons, basket offers, and the last 10 runs. It is the server's only page.

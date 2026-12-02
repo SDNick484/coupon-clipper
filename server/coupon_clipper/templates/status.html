@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coupon Clipper status</title>
+<style>
+  :root { --bg: #fff; --fg: #1d1d1f; --muted: #6b6b70; --line: #e3e3e6; --warn-bg: #fff4e5; --warn-fg: #8a4b00; --ok: #1f6f43; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --fg: #ececef; --muted: #9a9aa2; --line: #2c2c31; --warn-bg: #3a2a12; --warn-fg: #ffcf8a; --ok: #7fd3a4; }
+  }
+  body { margin: 0 auto; max-width: 960px; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+  .muted { color: var(--muted); }
+  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+  .warn p { margin: 4px 0; }
+  .ok { color: var(--ok); }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; font-size: 0.85rem; color: var(--muted); }
+  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .why { font-size: 0.85rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<h1>Coupon Clipper</h1>
+<p class="muted">Vendor {{ s.vendor }}. Generated {{ s.generated_at }}.
+  {% if s.as_of %}Data as of {{ s.as_of }}.{% endif %}</p>
+
+{% if s.freshness.warnings %}
+<div class="warn" role="alert">
+  {% for w in s.freshness.warnings %}<p>{{ w }}</p>{% endfor %}
+</div>
+{% else %}
+<p class="ok">Up to date: the last good run was {{ s.freshness.last_good_run_age_days }} days ago.</p>
+{% endif %}
+
+<p>Clipped this week: {{ s.counts.clipped_this_week }}.
+  Clipped and available: {{ s.counts.clipped_total }}.
+  Offers available: {{ s.counts.offers_available }}.</p>
+
+<h2>Top deals</h2>
+{% if deals %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Item</th><th>Deal</th><th class="num">Now</th><th class="num">Usual</th><th class="num">Bought</th><th>Expires</th><th class="num">Score</th></tr></thead>
+  <tbody>
+  {% for d in deals %}
+    <tr>
+      <td>{{ d.product.name if d.product else (d.brand or d.department) }}
+        <div class="why">{{ d.why }}</div></td>
+      <td>{{ d.deal_text }}</td>
+      <td class="num">{{ money(d.current_price_cents, d.unit) if d.current_price_cents is not none else "" }}</td>
+      <td class="num">{{ money(d.usual_price_cents, d.unit) if d.usual_price_cents is not none else "" }}</td>
+      <td class="num">{{ d.times_bought }}</td>
+      <td>{{ (d.expires or "")[:10] }}</td>
+      <td class="num">{{ d.score }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="muted">No current deals match the purchase history.</p>
+{% endif %}
+
+<h2>Basket offers</h2>
+{% if s.basket_offers %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Offer</th><th class="num">Value</th><th class="num">Spend</th><th>Expires</th></tr></thead>
+  <tbody>
+  {% for b in s.basket_offers %}
+    <tr>
+      <td>{{ b.name or b.value_text }}<div class="why">{{ b.why }}</div></td>
+      <td class="num">{{ money(b.value_cents) if b.value_cents is not none else "" }}</td>
+      <td class="num">{{ money(b.threshold_cents) if b.threshold_cents is not none else "" }}</td>
+      <td>{{ (b.expires or "")[:10] }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="muted">No in-store basket offers right now.</p>
+{% endif %}
+
+<h2>Recent runs</h2>
+{% if runs %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Started</th><th>Machine</th><th>Status</th><th class="num">Receipts</th><th class="num">Offers</th><th class="num">Clipped</th><th class="num">Failures</th></tr></thead>
+  <tbody>
+  {% for r in runs %}
+    <tr>
+      <td>{{ r.started_at }}</td><td>{{ r.machine }}</td><td>{{ r.status }}</td>
+      <td class="num">{{ r.receipts_new }}</td><td class="num">{{ r.offers_seen }}</td>
+      <td class="num">{{ r.offers_clipped }}</td><td class="num">{{ r.clip_failures }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="muted">No runs reported yet.</p>
+{% endif %}
+</body>
+</html>

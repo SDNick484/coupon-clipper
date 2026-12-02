@@ -27,7 +27,7 @@ coupon-clipper = "coupon_clipper.cli:main"
 include = ["coupon_clipper*"]
 
 [tool.setuptools.package-data]
-coupon_clipper = ["migrations/*.sql"]
+coupon_clipper = ["migrations/*.sql", "templates/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
