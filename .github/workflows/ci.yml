@@ -55,6 +55,38 @@ jobs:
       - name: Test
         run: node --test 'extension/**/*.test.js'
 
+  mcp:
+    name: MCP sidecar gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The same commands as the verification gate in CLAUDE.md.
+      - name: Install
+        run: |
+          python3.12 -m venv .venv
+          .venv/bin/pip install -e "mcp[dev]"
+
+      - name: Lint
+        run: .venv/bin/python -m ruff check mcp
+
+      - name: Format
+        run: .venv/bin/python -m ruff format --check mcp
+
+      - name: Test
+        run: .venv/bin/python -m pytest mcp
+
+      # The shared copies must match the commit mcp/shared.lock pins.
+      - name: Synced copies match shared.lock
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: .venv/bin/python mcp/scripts/sync_shared.py --check
+
   deploy-checks:
     name: Installer checks
     runs-on: ubuntu-24.04
@@ -74,6 +106,6 @@ jobs:
       - uses: actions/checkout@v4
 
       # Installs, edits the config, installs again, and checks the second run kept every value
-      # and the data. See deploy/rehearse-in-alpine.sh.
+      # and the data, for the server and the MCP sidecar. See deploy/rehearse-in-alpine.sh.
       - name: Rehearse install and upgrade
         run: docker run --rm -v "$PWD:/src:ro" alpine:3.22 sh /src/deploy/rehearse-in-alpine.sh

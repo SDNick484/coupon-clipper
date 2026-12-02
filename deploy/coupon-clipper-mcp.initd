@@ -1,0 +1,46 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# OpenRC service for coupon-clipper-mcp, the read-only MCP sidecar (Streamable HTTP behind
+# Cloudflare Access; docs/mcp-setup.md). Installed to /etc/init.d/coupon-clipper-mcp by
+# deploy/setup-coupon-clipper.sh, which overwrites it on every run (it is code, not config).
+# The installer also builds the venv in /opt/coupon-clipper-mcp.
+#
+# Its settings live in /etc/conf.d/coupon-clipper-mcp, which OpenRC reads as root before
+# start_pre. The service runs as coupon-clipper-mcp, which cannot read that file, the server's
+# config, or /var/lib/coupon-clipper: it reaches the server only over HTTP.
+
+name="coupon-clipper-mcp"
+description="Coupon Clipper MCP sidecar (read only; Streamable HTTP behind Cloudflare Access)"
+
+prefix="/opt/coupon-clipper-mcp"
+
+# supervise-daemon restarts the service if it exits (respawn_* below). It stops it with SIGTERM
+# and SIGKILLs it 5 seconds later; the shared remote.py finishes its shutdown within that.
+supervisor="supervise-daemon"
+command="${prefix}/venv/bin/python"
+# -I: isolated mode, so no PYTHON* variable and nothing in the working directory changes what runs.
+command_args="-I -m coupon_clipper_mcp.http"
+command_user="coupon-clipper-mcp:coupon-clipper-mcp"
+directory="${prefix}"
+output_log="/var/log/coupon-clipper-mcp.log"
+error_log="/var/log/coupon-clipper-mcp.log"
+respawn_delay=5
+respawn_max=10
+respawn_period=300
+
+depend() {
+	need net
+	use dns logger
+	after coupon-clipper
+}
+
+start_pre() {
+	# Only what the service reads. An unset name stays unset (MCP_AUTOMATION_TIERS absent means
+	# the shared default; set, even to nothing, it means exactly that). Anything else in the
+	# environment, such as the server's database path, is deliberately not passed on.
+	export COUPON_CLIPPER_URL \
+		MCP_HTTP_BIND MCP_HTTP_PORT MCP_HTTP_PATH MCP_PUBLIC_HOSTS \
+		CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD \
+		MCP_ALLOWED_EMAILS MCP_ALLOWED_SERVICE_TOKENS MCP_AUTOMATION_TIERS
+	checkpath --file --owner coupon-clipper-mcp:coupon-clipper-mcp --mode 0640 "${output_log}"
+}
