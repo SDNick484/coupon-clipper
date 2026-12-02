@@ -60,7 +60,7 @@ repo, but v1 builds only Safeway (*owner's decision*).
 - A rich web UI. Duet is the main interface (section 6.5 describes the one small status page).
 - RAG, embeddings, or an LLM inside the server. The data is small and structured. Duet writes
   the sentences.
-- Running Safeway sign-in headless on CT 210 (section 4 explains why).
+- Running Safeway sign-in headless on the app host (section 4 explains why).
 
 ### Anti-goals (failures even if everything else works)
 
@@ -84,16 +84,16 @@ repo, but v1 builds only Safeway (*owner's decision*).
   git-ignored `deploy/deploy.env` (with a committed `deploy/deploy.env.example`) or in
   `/etc/conf.d/coupon-clipper`. The owner's CSV export never enters the repo.
   - `.gitignore` covers `*.csv` at the root and under `data/`.
-- **Host.** CT 210: Alpine LXC, OpenRC, 2 cores, 3 GB RAM. Keep it lean, with no headless
+- **Host.** The app host: an Alpine LXC, OpenRC, 2 cores, 3 GB RAM. Keep it lean, with no headless
   browser on the host.
 - **App shape.** Flask plus SQLite, with a self-contained installer that sets up OpenRC services.
   - Data lives in `/var/lib/coupon-clipper` and config in `/etc/conf.d/coupon-clipper`.
   - The installer never overwrites existing data or config.
 - **Public exposure.** A Cloudflare tunnel (the `cloudflared` container in host network mode) plus
   Cloudflare Access with email one-time PIN. LAN requests are trusted.
-- **Ports.** Pick free ports after checking `ss -ltnp` and `docker ps` on CT 210. Known taken:
+- **Ports.** Pick free ports after checking `ss -ltnp` and `docker ps` on the app host. Known taken:
   8000, 8765, 8766, 9000, 8484, 8485.
-- **Browsers.** Chrome on the Gentoo laptop (p14s) and Chrome on the Windows 11 desktop. Neither
+- **Browsers.** Chrome on the Gentoo laptop and Chrome on the Windows 11 desktop. Neither
   is always on.
 - **Prior art (reference only).** [smkent/safeway-coupons](https://github.com/smkent/safeway-coupons)
   is GPL-3.0-or-later. Read it to learn endpoints and behavior, but do not copy code into this
@@ -102,22 +102,22 @@ repo, but v1 builds only Safeway (*owner's decision*).
 ## 4. Architecture
 
 *Owner's decision:* a Chrome extension running inside the owner's signed-in Safeway session,
-pushing to a small server on CT 210, with Duet reading from that server.
+pushing to a small server on the app host, with Duet reading from that server.
 
-Why the extension and not headless sign-in on CT 210:
+Why the extension and not headless sign-in on the app host:
 
 - Safeway's sign-in token lasts about 45 minutes.
 - Sign-in sits behind a web application firewall that can serve captchas or block by IP
   reputation (per safeway-coupons' README).
 - Safeway has started prompting about "signing in from a new device"
   ([safeway-coupons#139](https://github.com/smkent/safeway-coupons/issues/139)).
-- A headless Chromium is also heavy for CT 210.
+- A headless Chromium is also heavy for the app host.
 
 An extension uses a session the owner already has. It needs no stored Safeway password, and it
 runs often enough because the owner shops weekly.
 
 ```
- Chrome (p14s or Windows desktop)                CT 210
+ Chrome (Gentoo laptop or Windows desktop)       App host
  ┌──────────────────────────────┐   HTTPS/LAN   ┌──────────────────────────┐
  │ extension/                   │ ────────────▶ │ coupon-clipper (Flask)   │
  │  vendors/safeway.js adapter  │  ingest API   │  SQLite in /var/lib/...  │
@@ -524,7 +524,7 @@ Access application, anonymous-call check, adding the connector in Claude, and ro
 6. **Price-type offers.** Parse `PD`/`BASE` offers that carry `offerPrice` and `regularPrice`
    into price observations.
 7. **MCP sidecar.**
-8. **Docs:** extension install on Gentoo and Windows 11, deploy on CT 210, and an end-to-end
+8. **Docs:** extension install on Gentoo and Windows 11, deploy on the app host, and an end-to-end
    check (run once, confirm clips on safeway.com, ask Duet).
 
 9. **After v1: store price lookup.** Investigate why product search hung. Try it from a normal
@@ -552,5 +552,5 @@ needs 3 and 5. Issue 7 needs 3.
 - The exact scoring formula and brand heuristic, within section 6.4's rules.
 - The Flask app's module layout and the extension's internal file layout.
 - Whether the extension needs a build step (default: no).
-- Ports, chosen after checking CT 210.
+- Ports, chosen after checking the app host.
 - Batch sizes for price lookups, within the pacing rule.
