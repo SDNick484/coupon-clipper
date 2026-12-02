@@ -60,6 +60,56 @@ The server reads these from the environment, falling back to `/etc/conf.d/coupon
 With either Access setting unset, requests through the tunnel are refused and the LAN still
 works.
 
+## Install and upgrade
+
+The installer targets Alpine Linux with OpenRC and runs from a checkout of this repo on the app
+host, as root:
+
+```sh
+git clone https://github.com/SDNick484/coupon-clipper.git
+cd coupon-clipper
+cp deploy/deploy.env.example deploy/deploy.env   # optional; edit with vim
+sh deploy/setup-coupon-clipper.sh
+```
+
+It installs the system packages (Python, `iproute2-ss`, OpenRC), creates the `coupon-clipper`
+system user, builds a virtualenv in `/opt/coupon-clipper/venv`, installs the server and
+[waitress](https://docs.pylonsproject.org/projects/waitress/) into it, creates
+`/var/lib/coupon-clipper` and `/etc/conf.d/coupon-clipper`, installs
+`/etc/init.d/coupon-clipper`, runs the migrations, enables the service, starts it, and checks
+`/healthz`. Pass `--no-start` to stop short of enabling and starting the service.
+
+waitress is the production WSGI server: pure Python, so it installs from a wheel on musl, with
+no compiler and no worker processes, which suits a 2-core, 3 GB host. The installer installs it
+itself; it is not a dependency of the package, so the test suite does not need it.
+
+**Config.** `deploy/deploy.env` (git-ignored; the committed `deploy.env.example` shows the
+shape) can hold the LAN range, the Cloudflare Access team domain and AUD tag, and a bind
+address or port. A value there is used only when the matching key is missing from
+`/etc/conf.d/coupon-clipper`. Without it, the conf.d file gets safe defaults: loopback trusted,
+Access settings empty. Add the LAN range afterwards with vim, following the comment in the file,
+and keep the loopback entries because the MCP sidecar calls the server on localhost. Then
+`rc-service coupon-clipper restart`.
+
+**Port.** At first install the installer picks the first free port from 8790 upward, after
+checking `ss -ltnp` and `docker ps`, and skipping the ports known to be taken on the app host
+(8000, 8765, 8766, 9000, 8484, 8485). A port set in `deploy.env` that is taken is refused. The
+chosen port is written to conf.d as `COUPON_CLIPPER_PORT`; the bind address and thread count are
+`COUPON_CLIPPER_BIND` and `COUPON_CLIPPER_THREADS`. Those three are read by the init script,
+not by the server, so they are not in the settings table above.
+
+**Upgrading.** `git pull`, then run `sh deploy/setup-coupon-clipper.sh` again. It reinstalls the
+code, refreshes the init script (code, not config), appends any conf.d keys a new release added,
+runs new migrations, and restarts the service. It never rewrites an existing conf.d value and
+never touches the data directory except through migrations, so take a copy of the database
+first if you want a way back: stop the service, copy `/var/lib/coupon-clipper/coupon-clipper.db`
+(and any `-wal` file beside it), and start it again. If a Python upgrade breaks the
+virtualenv, the installer recreates it; the data is outside it.
+
+The log is `/var/log/coupon-clipper/coupon-clipper.log`. `sh deploy/test-installer.sh` runs the
+installer's syntax, shellcheck, and config-merge checks anywhere, and CI also installs twice in
+an Alpine container (`deploy/rehearse-in-alpine.sh`) and checks the second run kept every value.
+
 ## Importing an existing CSV export
 
 ```sh

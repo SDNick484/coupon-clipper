@@ -38,3 +38,26 @@ jobs:
 
       - name: Test
         run: .venv/bin/python -m pytest server
+
+  deploy-checks:
+    name: Installer checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # sh -n, shellcheck, and the conf.d merge tests. Runs under dash, like Alpine's ash.
+      - name: Shell checks
+        run: sh deploy/test-installer.sh
+
+  installer-alpine:
+    name: Installer in Alpine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Installs, edits the config, installs again, and checks the second run kept every value
+      # and the data. See deploy/rehearse-in-alpine.sh.
+      - name: Rehearse install and upgrade
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.22 sh /src/deploy/rehearse-in-alpine.sh
