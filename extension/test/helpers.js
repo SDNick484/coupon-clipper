@@ -46,12 +46,14 @@ export function fakeClock(startIso = '2026-12-02T18:00:00.000Z') {
 }
 
 // A server double. Every call is recorded in `calls`. Set `down` to make every call fail like a
-// dead server, `leaseHeldBy` to refuse the lease, or `known` to the receipt IDs it already has.
-export function fakeServer({ known = [], down = false, leaseHeldBy = null } = {}) {
+// dead server, `leaseHeldBy` to refuse the lease, `known` to the receipt IDs it already has, or `pricesObserved` to the count the offers
+// route reports.
+export function fakeServer({ known = [], down = false, leaseHeldBy = null, pricesObserved = 0 } = {}) {
   const server = {
     known: new Set(known),
     down,
     leaseHeldBy,
+    pricesObserved, // what postOffers says it recorded as price observations
     calls: [],
     receiptsPosted: [],
     refuse: null, // function(name, args) returning an error to throw, or undefined
@@ -76,7 +78,7 @@ export function fakeServer({ known = [], down = false, leaseHeldBy = null } = {}
     postOffers: (vendor, offers) =>
       call('postOffers', [vendor, offers], () => {
         server.offersPosted.push(offers);
-        return { offers_seen: offers.length };
+        return { offers_seen: offers.length, prices_observed: server.pricesObserved };
       }),
     postClipEvents: (vendor, machine, events) =>
       call('postClipEvents', [vendor, machine, events], () => {

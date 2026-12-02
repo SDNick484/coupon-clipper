@@ -153,10 +153,31 @@ everything. `clip_eligible` is set by the server from the program allowlist (`SC
 Required: `offer_id`, `program`, and `status` (`unclipped` or `clipped`). The Safeway mapping
 for each field is in the `offers` table's comments in `migrations/0001_initial.sql`.
 
+**Price-type offers become price observations.** A current offer that states a sale price (a
+`value_text` such as `$7.89 Each`, `2 for $5.00`, or `$2.99/lb`) and is either `program` `PD`
+or `promo_type` `BASE` is tied to a product and recorded as a `prices` row with `source`
+`offer`, the offer as its `offer_id`, the value text as `promo_text`, and `regular_price_cents`
+from the offer when it has one. The extension sends no product for them, because an offer
+names no UPC, so the server ties them in the same transaction (rules in
+`server/coupon_clipper/offer_prices.py`):
+
+- The offer is for a product when the deal matcher gives it the `product` tier (see Deals
+  below), or when the offer's `name` and the product's name use exactly the same significant
+  words (at least two; sizes and filler such as `12 oz` and `pack` are ignored). Anything looser
+  is left to the brand and department tiers. When several products match, the most often bought
+  wins.
+- At most one row per product per UTC day for an offer, unless its price changed since the last
+  row. The first snapshot of the day writes it, so a run every 6 hours writes one a day.
+- When several price offers name one product, the lowest price is recorded.
+- The rows carry no store (the snapshot has none). The deal scorer counts a row as a current
+  sale price while its offer is current and the row is under 7 days old.
+
 ```json
 {"offers_seen": 1, "offers_new": 1, "offers_changed": 0, "offers_unchanged": 0,
- "offers_expired": 0}
+ "offers_expired": 0, "prices_observed": 0}
 ```
+
+`prices_observed` is the number of price rows written by this snapshot.
 
 ### `POST /api/v1/clip-events`
 
@@ -194,7 +215,8 @@ non-products, most often bought first.
 
 Price observations at one store, naming products by the `product_id` from price targets. An
 observation needs a regular price, a sale price, or both. `source` is `lookup` (a store price
-lookup) or `offer` (a price-type offer, optionally naming its `offer_id`). An unknown
+lookup) or `offer` (a price-type offer, optionally naming its `offer_id`). The extension does not
+post `offer` observations itself: `POST /api/v1/offers` records them from the snapshot (above). An unknown
 `product_id` is counted and skipped, not refused.
 
 ```json

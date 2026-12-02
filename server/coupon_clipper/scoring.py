@@ -378,7 +378,7 @@ def _current_prices(
     return list(newest.values())
 
 
-def _qualifying(conn: sqlite3.Connection, vendor: str) -> dict[int, list[int]]:
+def qualifying_products(conn: sqlite3.Connection, vendor: str) -> dict[int, list[int]]:
     found: dict[int, list[int]] = {}
     for row in conn.execute(
         "SELECT offer_id, product_id FROM offer_products WHERE vendor = ?", (vendor,)
@@ -631,7 +631,7 @@ def find_deals(
     profile = profile or build_profile(conn, vendor, now.date())
     offers = [o for o in active_offers(conn, vendor, now) if not is_basket(o)]
     offers_by_id = {o["id"]: o for o in offers}
-    matcher = Matcher(profile, _qualifying(conn, vendor))
+    matcher = Matcher(profile, qualifying_products(conn, vendor))
 
     per_product: dict[int, _ProductDeal] = {}
     deals: list[dict] = []

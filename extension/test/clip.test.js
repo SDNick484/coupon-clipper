@@ -35,6 +35,35 @@ test('only unclipped allowlisted offers are clipped; everything is still pushed 
   assert.ok(server.offersPosted[0].every((o) => !('clip_eligible' in o)));
 });
 
+test('the PD/BASE price offer reaches the server with the fields it needs to record a price, and the count comes back', async () => {
+  const server = fakeServer({ pricesObserved: 1 });
+  const { deps } = makeDeps({ server, adapter: stubAdapter(), steps: STEPS });
+  const result = await performRun(deps);
+  const priceOffer = server.offersPosted[0].find((o) => o.offer_id === '1000003');
+  assert.equal(priceOffer.program, 'PD');
+  assert.equal(priceOffer.promo_type, 'BASE');
+  assert.equal(priceOffer.name, 'Example Coffee 12 oz');
+  assert.equal(priceOffer.value_text, '$7.89 Each');
+  assert.equal(priceOffer.regular_price_cents, 999);
+  // Prices are recorded by the server from the snapshot: no separate prices request is made.
+  assert.deepEqual(server.calls.map((c) => c.name).filter((n) => /price/i.test(n)), []);
+  assert.equal(result.record.prices_observed, 1);
+});
+
+test('prices_observed counts what the server recorded, and ignores anything else it sends', async () => {
+  for (const [sent, expected] of [[0, 0], [3, 3], [-1, 0], [1.5, 0], ['2', 0], [undefined, 0]]) {
+    const server = fakeServer({ pricesObserved: sent });
+    const { deps } = makeDeps({ server, adapter: stubAdapter(), steps: STEPS });
+    assert.equal((await performRun(deps)).record.prices_observed, expected, String(sent));
+  }
+});
+
+test('with the server down no snapshot is pushed, so no prices are counted', async () => {
+  const server = fakeServer({ down: true, pricesObserved: 5 });
+  const { deps } = makeDeps({ server, adapter: stubAdapter(), steps: STEPS });
+  assert.equal((await performRun(deps)).record.prices_observed, 0);
+});
+
 test('clipTargets drops other programs, clipped and ended offers, and repeats', () => {
   const now = Date.parse('2026-12-02T18:00:00Z');
   const offers = [

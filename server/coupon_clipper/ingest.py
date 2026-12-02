@@ -34,6 +34,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from coupon_clipper import db
 from coupon_clipper.csv_import import upsert_product, upsert_store
+from coupon_clipper.offer_prices import derive_price_observations
 
 bp = Blueprint("ingest", __name__, url_prefix="/api/v1")
 
@@ -629,8 +630,9 @@ def post_offers():
     body = read_body(OFFERS_BODY, OFFERS_MAX_BYTES)
     _repeated(body["offers"], "offers", "offer_id")
     vendor = body["vendor"]
-    at = stamp(now())
-    new = changed = unchanged = 0
+    moment = now()
+    at = stamp(moment)
+    new = changed = unchanged = prices_observed = 0
     columns = ", ".join(_OFFER_COLUMNS)
     with write_transaction() as conn:
         require_vendor(conn, vendor, "vendor")
@@ -664,12 +666,16 @@ def post_offers():
             " AND vendor_offer_id NOT IN (SELECT value FROM json_each(?))",
             (vendor, json.dumps([o["offer_id"] for o in body["offers"]])),
         ).rowcount
+        # Price-type offers become price observations (see offer_prices.py), in the same
+        # transaction, so a failure here refuses the snapshot whole.
+        prices_observed = derive_price_observations(conn, vendor, moment)
     return jsonify(
         offers_seen=len(body["offers"]),
         offers_new=new,
         offers_changed=changed,
         offers_unchanged=unchanged,
         offers_expired=expired,
+        prices_observed=prices_observed,
     )
 
 
