@@ -10,9 +10,9 @@ The design is in
 [`docs/superpowers/specs/2026-12-02-coupon-clipper-design.md`](docs/superpowers/specs/2026-12-02-coupon-clipper-design.md).
 What's known about Safeway's private web API is in [`docs/safeway-api.md`](docs/safeway-api.md).
 
-Status: early. The server scaffold (schema, migrations, CSV import, and auth), the ingest API,
-the installer, and the extension shell (session check and receipt sync, no clipping yet) are
-here. The read APIs, offers and clipping, and the MCP sidecar are still to come.
+Status: early. The server (schema, migrations, CSV import, auth, ingest and read APIs, and
+scoring), the installer, the extension shell (session check and receipt sync, no clipping
+yet), and the MCP sidecar are here. Offers and clipping are still to come.
 
 ## Layout
 
@@ -36,7 +36,19 @@ extension/                  Chrome extension, Manifest V3, plain JavaScript modu
   vendors/safeway.js        the Safeway adapter (session check and receipts; offers are stubs)
   popup/, options/          status popup and settings page
   test/                     node:test suites and synthetic fixtures
+mcp/                        read-only MCP sidecar, Python 3.12, package coupon_clipper_mcp
+  src/coupon_clipper_mcp/
+    server.py               the four read tools and build_server
+    client.py               GET-only JSON client for the server's HTTP API
+    http.py                 the Streamable HTTP service (python -m coupon_clipper_mcp.http)
+    remote.py, tools.py,    synced from mcp-server-shared; never edited here
+    lookup.py, logsafe.py
+  shared.lock               the mcp-server-shared commit those copies come from
+  scripts/sync_shared.py    writes (--update) or checks (--check) the synced copies
+  tests/                    pytest
+deploy/                     installer, OpenRC scripts, and conf.d templates for both services
 docs/api.md                 every HTTP route and the auth rule
+docs/mcp-setup.md           the sidecar: tools, settings, tunnel route, Access, rollback
 ```
 
 ## Running the gate
@@ -45,10 +57,13 @@ From the repo root, with Python 3.12:
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/pip install -e "server[dev]"
-.venv/bin/python -m ruff check server
-.venv/bin/python -m ruff format --check server
+.venv/bin/pip install -e "server[dev]" -e "mcp[dev]"
+.venv/bin/python -m ruff check server mcp
+.venv/bin/python -m ruff format --check server mcp
 .venv/bin/python -m pytest server
+.venv/bin/python -m pytest mcp
+.venv/bin/python mcp/scripts/sync_shared.py --check
+sh deploy/test-installer.sh
 node --test 'extension/**/*.test.js'
 ```
 
@@ -120,7 +135,17 @@ virtualenv, the installer recreates it; the data is outside it.
 
 The log is `/var/log/coupon-clipper/coupon-clipper.log`. `sh deploy/test-installer.sh` runs the
 installer's syntax, shellcheck, and config-merge checks anywhere, and CI also installs twice in
-an Alpine container (`deploy/rehearse-in-alpine.sh`) and checks the second run kept every value.
+an Alpine container (`deploy/rehearse-in-alpine.sh`) and checks the second run kept every value,
+for the server and for the sidecar.
+
+## The MCP sidecar
+
+`coupon-clipper-mcp` gives Claude four read-only tools (`get_trip_summary`, `get_deals`,
+`get_clip_activity`, and `get_purchase_history`) over the server's HTTP API, behind Cloudflare
+Access. The same installer sets it up: its own `coupon-clipper-mcp` user that cannot read
+`/var/lib/coupon-clipper`, a venv in `/opt/coupon-clipper-mcp`, `/etc/conf.d/coupon-clipper-mcp`,
+and the OpenRC service `coupon-clipper-mcp` on a free port other than the server's. It stays off
+until you set its public host and Access settings. See [`docs/mcp-setup.md`](docs/mcp-setup.md).
 
 ## Importing an existing CSV export
 

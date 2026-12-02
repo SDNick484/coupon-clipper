@@ -10,10 +10,13 @@ Run from the repo root, in the foreground, and fix until all of it passes. CI
 
 ```sh
 python3.12 -m venv .venv                       # once
-.venv/bin/pip install -e "server[dev]"
-.venv/bin/python -m ruff check server
-.venv/bin/python -m ruff format --check server
+.venv/bin/pip install -e "server[dev]" -e "mcp[dev]"
+.venv/bin/python -m ruff check server mcp
+.venv/bin/python -m ruff format --check server mcp
 .venv/bin/python -m pytest server
+.venv/bin/python -m pytest mcp
+.venv/bin/python mcp/scripts/sync_shared.py --check
+sh deploy/test-installer.sh
 node --test 'extension/**/*.test.js'           # Node 22 or newer, no npm install
 ```
 
@@ -53,14 +56,22 @@ node --test 'extension/**/*.test.js'           # Node 22 or newer, no npm instal
   `README.md`, and the installer's conf.d template (which only ever adds missing keys).
 - **A changed ingest payload or route:** the server side above, plus `extension/lib/server-client.js`,
   the normalizers in `extension/vendors/`, and their tests in `extension/test/`.
+- **A new route the assistant should see, or a change to one it reads:** the sidecar's tool in
+  `mcp/src/coupon_clipper_mcp/server.py`, its test in `mcp/tests/test_server.py`, and
+  `docs/mcp-setup.md`. The sidecar has read tools only and its client can only GET; never add a
+  write tool.
+- **A new sidecar setting:** `deploy/coupon-clipper-mcp.confd`, the export list in
+  `deploy/coupon-clipper-mcp.initd`, and the settings table in `docs/mcp-setup.md`.
 - **The non-product rule** lives only in `server/coupon_clipper/nonproduct.py`, with its
   tests.
 
 ## Synced code
 
-`mcp/` will hold copies of shared code from `SDNick484/mcp-server-shared`, written by
-`scripts/sync_shared.py` and pinned in `mcp/shared.lock`. Never hand-edit a synced copy:
-change it in the shared repo and sync.
+`mcp/` holds copies of shared code from `SDNick484/mcp-server-shared` (under
+`mcp/src/coupon_clipper_mcp/`, `mcp/tests/`, and `mcp/deploy/alpine/`), written by
+`mcp/scripts/sync_shared.py` and pinned in `mcp/shared.lock`. Never hand-edit a synced copy:
+change it in the shared repo, then run `python scripts/sync_shared.py --update` from `mcp/`.
+`--check` (in the gate) fails if a copy differs from the lock.
 
 ## Conventions
 

@@ -1,0 +1,46 @@
+# /etc/conf.d/coupon-clipper-mcp
+#
+# Settings for the read-only MCP sidecar (docs/mcp-setup.md). OpenRC reads this file as root and
+# the init script passes only the settings below to the service, which runs as its own user and
+# cannot read this file. Edit with vim, then: rc-service coupon-clipper-mcp restart
+#
+# The installer only ever appends keys that are missing from this file. It never changes a value
+# you have set, so re-running it to upgrade is safe. The sidecar starts once MCP_PUBLIC_HOSTS,
+# CF_ACCESS_TEAM_DOMAIN, and CF_ACCESS_AUD are set.
+
+# Where the sidecar reaches the Coupon Clipper server. The installer fills in the loopback address
+# and the port it picked for the server. The server must trust loopback (see
+# COUPON_CLIPPER_TRUSTED_NETWORKS in /etc/conf.d/coupon-clipper).
+COUPON_CLIPPER_URL="http://127.0.0.1:8790"
+
+# Where the sidecar listens. The tunnel route points here. Any other address than loopback is
+# refused unless the Access settings below are set.
+MCP_HTTP_BIND="127.0.0.1"
+
+# The installer picks a free port at install time, different from the server's, after checking ss
+# and docker ps and skipping ports it knows are taken.
+MCP_HTTP_PORT="8830"
+
+# Endpoint path. The tunnel route does not strip it.
+MCP_HTTP_PATH="/coupon-clipper/mcp"
+
+# Public hostname of the MCP tunnel route, for example "mcp.example.com". Without it, requests
+# through the tunnel are refused.
+MCP_PUBLIC_HOSTS=""
+
+# Cloudflare Access team domain, for example "team.example.cloudflareaccess.com".
+CF_ACCESS_TEAM_DOMAIN=""
+
+# AUD tag of the Access application for the MCP hostname. This is a different application from
+# the one in front of the server, so it is a different tag.
+CF_ACCESS_AUD=""
+
+# Second gate: only these Access emails (comma-separated) may call tools. Set it.
+MCP_ALLOWED_EMAILS=""
+
+# Access service-token client IDs let in as automated callers. Empty admits none.
+MCP_ALLOWED_SERVICE_TOKENS=""
+
+# What an admitted service token may use. Left out on purpose: absent means "read,power-off", and
+# every tool here is "read". Add a line only to change that.
+#MCP_AUTOMATION_TIERS="read"

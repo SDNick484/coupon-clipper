@@ -21,9 +21,11 @@ ok() { printf 'ok: %s\n' "$*"; }
 for f in setup-coupon-clipper.sh test-installer.sh rehearse-in-alpine.sh; do
 	sh -n "${HERE}/${f}" || fail "sh -n ${f}"
 done
-sh -n "${HERE}/coupon-clipper.initd" || fail "sh -n coupon-clipper.initd"
+for f in coupon-clipper.initd coupon-clipper-mcp.initd; do
+	sh -n "${HERE}/${f}" || fail "sh -n ${f}"
+done
 if command -v shellcheck >/dev/null 2>&1; then
-	shellcheck "${HERE}/setup-coupon-clipper.sh" "${HERE}/test-installer.sh" "${HERE}/rehearse-in-alpine.sh" "${HERE}/coupon-clipper.initd" ||
+	shellcheck "${HERE}/setup-coupon-clipper.sh" "${HERE}/test-installer.sh" "${HERE}/rehearse-in-alpine.sh" "${HERE}/coupon-clipper.initd" "${HERE}/coupon-clipper-mcp.initd" ||
 		fail "shellcheck"
 	ok "shellcheck clean"
 else
@@ -45,6 +47,29 @@ for key in COUPON_CLIPPER_DB COUPON_CLIPPER_TRUSTED_NETWORKS CF_ACCESS_TEAM_DOMA
 	grep -Eq "^${key}=" "${TEMPLATE}" || fail "template lacks ${key}"
 done
 ok "template has every server setting"
+
+# Every setting the sidecar's init script passes on must be in its template, and the one left out on
+# purpose (absent means the shared default) must stay a comment.
+MCP_TEMPLATE="${HERE}/coupon-clipper-mcp.confd"
+passed_on=$(sed -n '/^[[:space:]]*export COUPON_CLIPPER_URL/,/MCP_AUTOMATION_TIERS$/p' "${HERE}/coupon-clipper-mcp.initd" |
+	grep -Eo '[A-Z][A-Z_]+')
+[ -n "${passed_on}" ] || fail "found no settings in the sidecar init script's export list"
+for key in ${passed_on}; do
+	if [ "${key}" = MCP_AUTOMATION_TIERS ]; then
+		grep -Eq "^[[:space:]]*MCP_AUTOMATION_TIERS=" "${MCP_TEMPLATE}" && fail "MCP_AUTOMATION_TIERS must stay commented out"
+	else
+		grep -Eq "^${key}=" "${MCP_TEMPLATE}" || fail "sidecar template lacks ${key}"
+	fi
+done
+for key in COUPON_CLIPPER_URL MCP_HTTP_BIND MCP_HTTP_PORT MCP_HTTP_PATH MCP_PUBLIC_HOSTS CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD \
+	MCP_ALLOWED_EMAILS MCP_ALLOWED_SERVICE_TOKENS; do
+	grep -Eq "^${key}=" "${MCP_TEMPLATE}" || fail "sidecar template lacks ${key}"
+	grep -Eq "${key}" "${HERE}/coupon-clipper-mcp.initd" || fail "sidecar init script does not pass on ${key}"
+done
+# The sidecar is never handed the server's database path, and its template never names it.
+grep -q COUPON_CLIPPER_DB "${HERE}/coupon-clipper-mcp.initd" && fail "sidecar init script passes on the database path"
+grep -Eq '^COUPON_CLIPPER_DB=' "${MCP_TEMPLATE}" && fail "sidecar template sets the database path"
+ok "sidecar template and init script agree on every setting"
 
 # Fresh install: everything is written, overrides apply, loopback stays trusted.
 CC_VALUE_COUPON_CLIPPER_PORT=8791 CC_VALUE_COUPON_CLIPPER_TRUSTED_NETWORKS="127.0.0.0/8,::1/128,192.0.2.0/24" \
@@ -90,6 +115,33 @@ merge_conf "${TEMPLATE}" "${WORK}/old" 2>"${WORK}/added"
 cmp -s "${WORK}/old" "${WORK}/old.after" || fail "re-merge of an upgraded file changed it"
 ok "upgrade keeps existing values and appends only missing keys"
 
+# The sidecar's file: its own port and URL are filled in, its AUD tag is its own, and the server's
+# AUD value (still in the environment from the server's merge) does not leak into it.
+MCPCONF="${WORK}/mcpconf"
+CC_VALUE_CF_ACCESS_AUD=server-aud
+CC_VALUE_COUPON_CLIPPER_PORT=8791
+export CC_VALUE_CF_ACCESS_AUD CC_VALUE_COUPON_CLIPPER_PORT
+clear_conf_values
+[ -z "${CC_VALUE_CF_ACCESS_AUD:-}${CC_VALUE_COUPON_CLIPPER_PORT:-}" ] || fail "clear_conf_values left a CC_VALUE_ variable"
+CC_VALUE_MCP_HTTP_PORT=8833 CC_VALUE_COUPON_CLIPPER_URL=http://127.0.0.1:8791 merge_conf "${MCP_TEMPLATE}" "${MCPCONF}" root 2>"${WORK}/added"
+[ "$(conf_get "${MCPCONF}" MCP_HTTP_PORT)" = 8833 ] || fail "sidecar port override not applied"
+[ "$(conf_get "${MCPCONF}" COUPON_CLIPPER_URL)" = "http://127.0.0.1:8791" ] || fail "sidecar URL override not applied"
+[ "$(conf_get "${MCPCONF}" MCP_HTTP_PATH)" = "/coupon-clipper/mcp" ] || fail "sidecar path default missing"
+conf_has "${MCPCONF}" CF_ACCESS_AUD || fail "sidecar AUD key missing"
+[ "$(conf_get "${MCPCONF}" CF_ACCESS_AUD)" = "" ] || fail "sidecar AUD must be an empty placeholder"
+conf_has "${MCPCONF}" MCP_AUTOMATION_TIERS && fail "MCP_AUTOMATION_TIERS was written"
+# A sidecar file the owner edited keeps every value, and a key that is missing is appended.
+sed -i 's/^MCP_ALLOWED_EMAILS=.*/MCP_ALLOWED_EMAILS="user@example.com"/; /^MCP_HTTP_PATH=/d' "${MCPCONF}"
+cp "${MCPCONF}" "${WORK}/mcpconf.before"
+merge_conf "${MCP_TEMPLATE}" "${MCPCONF}" root 2>"${WORK}/added"
+[ "$(conf_get "${MCPCONF}" MCP_ALLOWED_EMAILS)" = "user@example.com" ] || fail "sidecar email list was overwritten"
+[ "$(conf_get "${MCPCONF}" MCP_HTTP_PORT)" = 8833 ] || fail "sidecar port was overwritten"
+[ "$(conf_get "${MCPCONF}" MCP_HTTP_PATH)" = "/coupon-clipper/mcp" ] || fail "missing sidecar key was not appended"
+[ "$(cat "${WORK}/added")" = MCP_HTTP_PATH ] || fail "only MCP_HTTP_PATH should have been added, got: $(cat "${WORK}/added")"
+prefix_len=$(wc -c <"${WORK}/mcpconf.before")
+head -c "${prefix_len}" "${MCPCONF}" | cmp -s - "${WORK}/mcpconf.before" || fail "existing sidecar config bytes were modified"
+ok "sidecar config: own values, no leak from the server's, upgrade keeps edits"
+
 # Values that could break out of the quotes are refused.
 if (check_safe_value K 'a"b') 2>/dev/null; then fail "double quote accepted"; fi
 # shellcheck disable=SC2016
@@ -102,6 +154,15 @@ for p in 8000 8765 8766 9000 8484 8485; do
 	[ -n "$(port_problem "${p}")" ] || fail "port ${p} should be refused"
 done
 ok "known-taken ports refused"
+
+# The sidecar's port is never the server's, even though nothing listens on the server's yet.
+_p=$(pick_free_port MCP_HTTP_PORT "" 8790 8790)
+[ "${_p}" != 8790 ] || fail "the sidecar was offered the server's port"
+case ${_p} in *[!0-9]* | "") fail "no port picked: '${_p}'" ;; esac
+if (pick_free_port MCP_HTTP_PORT 8790 8790 8790) >/dev/null 2>&1; then fail "requesting the server's port was accepted"; fi
+if (pick_free_port MCP_HTTP_PORT 8485 8830 8790) >/dev/null 2>&1; then fail "a known-taken port was accepted"; fi
+if (pick_free_port MCP_HTTP_PORT eighty 8830 8790) >/dev/null 2>&1; then fail "a non-numeric port was accepted"; fi
+ok "sidecar port is free and distinct from the server's"
 
 # The template and example must not carry real instance values.
 if grep -En '192\.168\.' "${HERE}"/* >/dev/null 2>&1; then

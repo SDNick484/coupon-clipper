@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]  # 77: SPDX `license` strings (PEP 639)
+build-backend = "setuptools.build_meta"
+
+[project]
+# Not published: the installer builds it from this checkout (pip install <checkout>/mcp).
+name = "coupon-clipper-mcp"
+dynamic = ["version"]  # from coupon_clipper_mcp.__version__
+description = "Read-only MCP service for Coupon Clipper: this week's deals and clip activity, behind Cloudflare Access"
+license = "MIT"
+authors = [{ name = "Nick Andrade" }]
+requires-python = ">=3.12"
+classifiers = [
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "mcp>=2.3,<3",
+    "pyjwt[crypto]>=2.10",   # verifying Cloudflare Access assertions (remote.py)
+    "uvicorn>=0.31",         # the HTTP transport (remote.py)
+]
+
+[project.optional-dependencies]
+# hypothesis: the shared logsafe tests' property checks run instead of skipping.
+dev = ["pytest>=8", "anyio>=4", "ruff==0.17.6", "httpx2", "hypothesis>=6"]
+
+[tool.setuptools.dynamic]
+version = { attr = "coupon_clipper_mcp.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, pyupgrade, bugbear, simplify (same as the sibling MCP servers)
+select = ["E", "W", "F", "I", "UP", "B", "SIM"]
