@@ -1,0 +1,37 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# OpenRC service for the Coupon Clipper server. Installed to /etc/init.d/coupon-clipper by
+# deploy/setup-coupon-clipper.sh, which overwrites it on every run (it is code, not config).
+# Settings come from /etc/conf.d/coupon-clipper.
+
+name="coupon-clipper"
+description="Coupon Clipper server (Flask under waitress)"
+
+: "${COUPON_CLIPPER_BIND:=0.0.0.0}"
+: "${COUPON_CLIPPER_PORT:=8790}"
+: "${COUPON_CLIPPER_THREADS:=4}"
+
+prefix="/opt/coupon-clipper"
+logdir="/var/log/coupon-clipper"
+
+supervisor="supervise-daemon"
+respawn_delay=3
+respawn_max=10
+respawn_period=60
+
+command="${prefix}/venv/bin/waitress-serve"
+# The body limit sits above the app's own 4 MiB ceiling so Flask answers with its own error.
+command_args="--host=${COUPON_CLIPPER_BIND} --port=${COUPON_CLIPPER_PORT} --threads=${COUPON_CLIPPER_THREADS} --max-request-body-size=8388608 --call coupon_clipper.app:create_app"
+command_user="coupon-clipper:coupon-clipper"
+directory="/var/lib/coupon-clipper"
+output_log="${logdir}/coupon-clipper.log"
+error_log="${logdir}/coupon-clipper.log"
+
+depend() {
+	need net
+	use dns logger
+}
+
+start_pre() {
+	checkpath --directory --owner coupon-clipper:coupon-clipper --mode 0750 "${logdir}"
+}

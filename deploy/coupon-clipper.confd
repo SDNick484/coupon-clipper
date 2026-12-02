@@ -1,0 +1,36 @@
+# /etc/conf.d/coupon-clipper
+#
+# Read by the OpenRC init script and by the server itself (an environment variable of the same
+# name wins over this file). Edit with vim, then: rc-service coupon-clipper restart
+#
+# The installer only ever appends keys that are missing from this file. It never changes a value
+# you have set, so re-running it to upgrade is safe.
+
+# Address the server binds. Read by the init script only. 0.0.0.0 serves the LAN and the local
+# cloudflared; use 127.0.0.1 to serve only the local machine.
+COUPON_CLIPPER_BIND="0.0.0.0"
+
+# TCP port the server listens on. Read by the init script only. The installer picks a free one
+# at install time, after checking ss and docker ps and skipping ports it knows are taken.
+COUPON_CLIPPER_PORT="8790"
+
+# Worker threads in the WSGI server. Read by the init script only.
+COUPON_CLIPPER_THREADS="4"
+
+# SQLite database file. The coupon-clipper user must be able to write its directory.
+COUPON_CLIPPER_DB="/var/lib/coupon-clipper/coupon-clipper.db"
+
+# Comma-separated CIDR ranges whose direct requests are trusted without credentials. Keep the
+# loopback entries: the MCP sidecar calls the server on localhost. Add your LAN range after
+# them, for example:
+#   COUPON_CLIPPER_TRUSTED_NETWORKS="127.0.0.0/8,::1/128,192.0.2.0/24"
+# Requests that arrive through the Cloudflare tunnel are never trusted by address, so listing
+# loopback does not open the tunnel.
+COUPON_CLIPPER_TRUSTED_NETWORKS="127.0.0.0/8,::1/128"
+
+# Cloudflare Access team domain, for example "team.example.cloudflareaccess.com". With this or
+# the AUD tag empty, requests through the tunnel are refused and the LAN still works.
+CF_ACCESS_TEAM_DOMAIN=""
+
+# AUD tag of the Access application in front of the server. Comma-separated if several.
+CF_ACCESS_AUD=""
