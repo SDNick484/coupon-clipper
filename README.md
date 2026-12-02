@@ -10,8 +10,9 @@ The design is in
 [`docs/superpowers/specs/2026-12-02-coupon-clipper-design.md`](docs/superpowers/specs/2026-12-02-coupon-clipper-design.md).
 What's known about Safeway's private web API is in [`docs/safeway-api.md`](docs/safeway-api.md).
 
-Status: early. The server scaffold (schema, migrations, CSV import, and auth) is here. The
-ingest and read APIs, the installer, the extension, and the MCP sidecar are still to come.
+Status: early. The server scaffold (schema, migrations, CSV import, and auth), the ingest API,
+the installer, and the extension shell (session check and receipt sync, no clipping yet) are
+here. The read APIs, offers and clipping, and the MCP sidecar are still to come.
 
 ## Layout
 
@@ -28,6 +29,13 @@ server/                     Flask app, Python 3.12, package coupon_clipper
     cli.py                  the coupon-clipper command
     health.py               GET /healthz
   tests/                    pytest; conftest.py holds the shared fixtures
+extension/                  Chrome extension, Manifest V3, plain JavaScript modules, no build step
+  manifest.json             permissions: alarms, storage, scripting, and safeway.com only
+  background.js             service worker: alarms, start-up, "Run now"
+  lib/                      run orchestration, server client, offline queue, settings, session tab
+  vendors/safeway.js        the Safeway adapter (session check and receipts; offers are stubs)
+  popup/, options/          status popup and settings page
+  test/                     node:test suites and synthetic fixtures
 docs/api.md                 every HTTP route and the auth rule
 ```
 
@@ -41,7 +49,11 @@ python3.12 -m venv .venv
 .venv/bin/python -m ruff check server
 .venv/bin/python -m ruff format --check server
 .venv/bin/python -m pytest server
+node --test 'extension/**/*.test.js'
 ```
+
+The last line needs Node 22 or newer and installs nothing: the extension uses only Node's built-in
+test runner.
 
 CI runs the same commands on every pull request and on every push to `main`.
 

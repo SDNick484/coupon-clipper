@@ -1,0 +1,7 @@
+{
+  "transactionId": "900000000101",
+  "items": [
+    {"upc": "000000001001", "bpn": "100000001", "name": "Example Diet Cola 12 Pack", "department": "Beverages", "quantity": 1, "weightItem": false, "regularPrice": "8.99", "discount": "2.00", "reducedPrice": "6.99", "regularTotal": "8.99", "discountTotal": "2.00", "reducedTotal": "6.99", "discountTypes": "Savings:0.58|Sale Savings:0.99|Savings:0.43"},
+    {"upc": "4048", "bpn": "", "name": "Example Bananas", "department": "Produce", "quantity": "1.45", "weightItem": "true", "regularPrice": "0.69", "discount": "0.00", "reducedPrice": "0.69", "regularTotal": "1.00", "discountTotal": "0.00", "reducedTotal": "1.00", "discountTypes": ""}
+  ]
+}

@@ -1,0 +1,15 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; font-size: 14px; }
+body { margin: 0; padding: 12px 16px; min-width: 300px; }
+h1 { font-size: 16px; margin: 0 0 8px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
+dt { color: GrayText; }
+dd { margin: 0; }
+.warn { color: #b3261e; }
+.ok { color: #1b7f3b; }
+ul.errors { margin: 4px 0 8px; padding-left: 18px; }
+button { font: inherit; padding: 4px 12px; }
+label { display: block; margin: 12px 0 2px; font-weight: 600; }
+input[type="text"], input[type="url"], input[type="password"] { width: 100%; box-sizing: border-box; padding: 4px; font: inherit; }
+.hint { color: GrayText; font-size: 12px; margin: 2px 0; }
+.field-error { color: #b3261e; font-size: 12px; min-height: 1em; }
+main { max-width: 520px; }

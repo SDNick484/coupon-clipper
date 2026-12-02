@@ -14,8 +14,11 @@ python3.12 -m venv .venv                       # once
 .venv/bin/python -m ruff check server
 .venv/bin/python -m ruff format --check server
 .venv/bin/python -m pytest server
+node --test 'extension/**/*.test.js'           # Node 22 or newer, no npm install
 ```
 
+- The extension has no dependencies and no build step: only Node's built-in `node:test` and
+  `node:assert`. Quote the glob, because Node 22 treats a bare `extension/` argument as a file.
 - Always use `.venv/bin/python -m ...`, never a bare `python`, `pytest`, or `ruff`: another
   interpreter may have a different checkout installed.
 - Never skip, delete, or loosen a test to get green. A test skipped because a tool is missing
@@ -48,6 +51,8 @@ python3.12 -m venv .venv                       # once
   carries `vendor`. If two branches both add migration `NNNN`, the one merged second renumbers.
 - **A new setting:** `DEFAULTS` in `server/coupon_clipper/config.py`, the settings table in
   `README.md`, and the installer's conf.d template (which only ever adds missing keys).
+- **A changed ingest payload or route:** the server side above, plus `extension/lib/server-client.js`,
+  the normalizers in `extension/vendors/`, and their tests in `extension/test/`.
 - **The non-product rule** lives only in `server/coupon_clipper/nonproduct.py`, with its
   tests.
 
