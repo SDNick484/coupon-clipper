@@ -1,0 +1,12 @@
+receipt_id,date,store_id,upc,bpn,name,department,quantity,weight_item,regular_price,discount,reduced_price,regular_total,discount_total,reduced_total,discount_types
+900000000001,2026-01-03,9999,000000001001,100000001,Example Diet Cola 12 Pack,Beverages,1,false,8.99,2.00,6.99,8.99,2.00,6.99,Savings:0.68|Savings:0.07|Sale Savings:1.25
+900000000001,2026-01-03,9999,000000001001,100000001,Example Diet Cola 12 Pack,Beverages,1,false,8.99,0.00,8.99,8.99,0.00,8.99,
+900000000001,2026-01-03,9999,4048,,Example Limes,Produce,1.45,true,1.29,0.00,1.29,1.87,0.00,1.87,
+900000000001,2026-01-03,9999,000000001003,100000003,Example Whole Chicken,Meat & Seafood,1,false,10.43,0.00,10.43,10.43,0.00,10.43,
+900000000001,2026-01-03,9999,22147,,BAG CHARGE,Miscellaneous,1,false,0.10,0.00,0.10,0.10,0.00,0.10,
+900000000001,2026-01-03,9999,9411,,CA CRV 12 PACK,Miscellaneous,1,false,0.60,0.00,0.60,0.60,0.00,0.60,
+900000000002,2026-01-10,9999,000000009999,,Item name not found,,1,false,4.99,0.00,4.99,4.99,0.00,4.99,
+900000000002,2026-01-10,9999,000000001002,100000002,Example Coffee Beans,Coffee & Tea,1,false,14.99,0.00,14.99,14.99,0.00,14.99,
+900000000002,2026-01-10,9999,22986,,DONATION,Miscellaneous,1,false,5.50,0.00,5.50,5.50,0.00,5.50,
+900000000003,2026-01-17,9999,000000001001,100000001,Example Diet Cola 12 Pack,Beverages,1,false,8.99,1.50,7.49,8.99,1.50,7.49,Sale Savings:1.50
+900000000003,2026-01-17,9999,5958,,INSTANT SAVINGS,Miscellaneous,1,false,0.50,0.00,0.50,0.50,0.00,0.50,

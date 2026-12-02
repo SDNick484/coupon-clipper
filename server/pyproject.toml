@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coupon-clipper"
+version = "0.1.0"
+description = "Clips Safeway digital coupons, keeps purchase history, and ranks deals against it."
+license = "MIT"
+authors = [{ name = "Nick Andrade" }]
+requires-python = ">=3.12"
+dependencies = [
+    "flask>=3.0,<4",
+    "pyjwt[crypto]>=2.8,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff==0.17.6",
+]
+
+[project.scripts]
+coupon-clipper = "coupon_clipper.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["coupon_clipper*"]
+
+[tool.setuptools.package-data]
+coupon_clipper = ["migrations/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use assert, hold made-up credentials, and build SQL from fixed table names.
+"tests/**" = ["S101", "S105", "S106", "S608"]

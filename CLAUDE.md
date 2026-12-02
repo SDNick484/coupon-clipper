@@ -1,0 +1,69 @@
+# coupon-clipper: rules for working in this repo
+
+The design is `docs/superpowers/specs/2026-12-02-coupon-clipper-design.md`. Read the sections
+your change touches before starting.
+
+## Verification gate
+
+Run from the repo root, in the foreground, and fix until all of it passes. CI
+(`.github/workflows/ci.yml`) runs exactly these commands.
+
+```sh
+python3.12 -m venv .venv                       # once
+.venv/bin/pip install -e "server[dev]"
+.venv/bin/python -m ruff check server
+.venv/bin/python -m ruff format --check server
+.venv/bin/python -m pytest server
+```
+
+- Always use `.venv/bin/python -m ...`, never a bare `python`, `pytest`, or `ruff`: another
+  interpreter may have a different checkout installed.
+- Never skip, delete, or loosen a test to get green. A test skipped because a tool is missing
+  is not a pass.
+- Never commit with `--no-verify`. If a commit hook fails, fix what it reports.
+
+## Privacy (the repo is public)
+
+- Fixtures, examples, and docs use synthetic data only: made-up UPCs and BPNs, `store_id`
+  `9999`, addresses and hosts on `example.com`, and RFC 5737 addresses (`192.0.2.0/24`,
+  `198.51.100.0/24`, `203.0.113.0/24`).
+- Never write real names, street addresses, loyalty (Club Card) numbers, receipts, LAN
+  or other private network addresses, hostnames, hypervisor VM or container IDs, Cloudflare
+  AUD tags, tunnel IDs, tokens, or any other credential. Call the server machine "the app
+  host".
+- Instance values live in git-ignored `deploy/deploy.env` or in `/etc/conf.d/coupon-clipper`
+  on the app host, never in tracked files.
+- Real CSV exports never enter the repo. `.gitignore` covers `*.csv` at the root and under
+  `data/`; test fixtures live in `server/tests/fixtures/` and are synthetic.
+- Safeway's per-site header values (API key, client ID and secret) are read at runtime from
+  the page. Never commit them.
+- Do not copy code from smkent/safeway-coupons (GPL). Reading it is fine; this repo is MIT.
+
+## What changes together
+
+- **A new route:** its tests (including the auth rule where it matters) and its entry in
+  `docs/api.md`. Register its blueprint in `server/coupon_clipper/app.py` with one line.
+- **A new table or column:** a new numbered file in `server/coupon_clipper/migrations/` (never
+  edit a migration that is on `main`) and a test in `server/tests/test_db.py`. Every table
+  carries `vendor`. If two branches both add migration `NNNN`, the one merged second renumbers.
+- **A new setting:** `DEFAULTS` in `server/coupon_clipper/config.py`, the settings table in
+  `README.md`, and the installer's conf.d template (which only ever adds missing keys).
+- **The non-product rule** lives only in `server/coupon_clipper/nonproduct.py`, with its
+  tests.
+
+## Synced code
+
+`mcp/` will hold copies of shared code from `SDNick484/mcp-server-shared`, written by
+`scripts/sync_shared.py` and pinned in `mcp/shared.lock`. Never hand-edit a synced copy:
+change it in the shared repo and sync.
+
+## Conventions
+
+- Python 3.12, Flask, SQLite. Money is integer cents in `_cents` columns. Server timestamps
+  are UTC ISO 8601 ending in `Z`; receipt dates and times are store-local.
+- Tests use the shared fixtures in `server/tests/conftest.py` (`app`, `client`, `db`, `api`,
+  `make_jwt`, `build_app`, `make_api`) rather than building their own.
+- Init system is OpenRC and the installer targets Alpine. Never systemd. Any instruction
+  that names an editor uses `vim`.
+- Commits: `Nick Andrade <SDNick484@users.noreply.github.com>`. PR text uses the Oxford comma
+  and no en or em dashes.
