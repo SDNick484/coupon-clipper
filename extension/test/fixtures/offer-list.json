@@ -1,0 +1,41 @@
+{
+  "companionGalleryOffer": {
+    "1000001": {
+      "offerId": "1000001", "extlOfferId": "EXT-1000001", "offerPgm": "MF", "offerProgramType": "ITEM_DISCOUNT",
+      "offerType": "CC", "status": "U", "name": "Example Cola", "brand": "Example Cola",
+      "description": "Save on any one Example Cola 12 pack.", "offerPrice": "$1.00 OFF",
+      "category": "Beverages", "startDate": "1761955200000", "endDate": "1798761599000",
+      "usageType": "O", "purchaseInd": "B", "image": "https://images.example.com/1000001.png"
+    },
+    "1000002": {
+      "offerId": "1000002", "offerPgm": "SC", "offerProgramType": "WOD_OR_POD", "programSubType": "WOD",
+      "offerType": "CC", "status": "U", "name": "$5 Off Your Purchase of $60 or More", "brand": "Store Coupon",
+      "description": "Valid in store.\nOne per household.", "offerPrice": "$5.00 OFF",
+      "hierarchies": { "categories": ["Special Offers"] }, "startDate": "1761955200000", "endDate": "1798761599000",
+      "usageType": "O"
+    },
+    "1000003": {
+      "offerId": "1000003", "offerPgm": "PD", "offerProgramType": "ITEM_DISCOUNT", "programType": "BASE",
+      "offerType": "PD", "status": "U", "name": "Example Coffee 12 oz", "brand": "Example Coffee",
+      "offerPrice": "$7.89  Each", "regularPrice": "9.99", "category": "Coffee",
+      "startDate": "1761955200000", "endDate": "1798761599000", "usageType": "U"
+    },
+    "1000004": {
+      "offerId": "1000004", "offerPgm": "PD", "offerProgramType": "CONTINUITY", "programType": "CONTINUITY",
+      "offerType": "PD", "status": "C", "name": "$2 off when you spend $20 on produce",
+      "brand": "When You Spend $20 on Produce", "offerPrice": "$2.00 OFF", "category": "Produce",
+      "continuity": { "progressValue": "7.5", "targetValue": "20", "units": "USD" },
+      "startDate": "1761955200000", "endDate": "1798761599000"
+    },
+    "1000005": {
+      "offerId": "1000005", "offerPgm": "SC", "offerProgramType": "REWARDS_ACCUMULATION",
+      "offerType": "CC", "status": "U", "name": "Earn 10X Points on Example Snacks", "brand": "Example Snacks",
+      "offerPrice": "Earn 10X Points*", "category": "Snacks", "startDate": "1761955200000", "endDate": "1798761599000"
+    },
+    "1000006": {
+      "offerId": "1000006", "offerPgm": "GR", "offerProgramType": "ITEM_DISCOUNT",
+      "offerType": "CC", "status": "U", "name": "Example program not on the allowlist", "brand": "Example Brand",
+      "offerPrice": "$3.00 OFF", "category": "Pantry", "startDate": "1761955200000", "endDate": "1798761599000"
+    }
+  }
+}

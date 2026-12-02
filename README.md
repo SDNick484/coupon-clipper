@@ -11,8 +11,9 @@ The design is in
 What's known about Safeway's private web API is in [`docs/safeway-api.md`](docs/safeway-api.md).
 
 Status: early. The server (schema, migrations, CSV import, auth, ingest and read APIs, and
-scoring), the installer, the extension shell (session check and receipt sync, no clipping
-yet), and the MCP sidecar are here. Offers and clipping are still to come.
+scoring), the installer, the extension (session check, receipt sync, offer sync, and paced
+clipping of allowlisted offers), and the MCP sidecar are here. Price-type offers are still to
+come.
 
 ## Layout
 
@@ -30,10 +31,11 @@ server/                     Flask app, Python 3.12, package coupon_clipper
     health.py               GET /healthz
   tests/                    pytest; conftest.py holds the shared fixtures
 extension/                  Chrome extension, Manifest V3, plain JavaScript modules, no build step
-  manifest.json             permissions: alarms, storage, scripting, and safeway.com only
+  manifest.json             permissions: alarms, storage, scripting, webRequest (observe only),
+                            and safeway.com only
   background.js             service worker: alarms, start-up, "Run now"
   lib/                      run orchestration, server client, offline queue, settings, session tab
-  vendors/safeway.js        the Safeway adapter (session check and receipts; offers are stubs)
+  vendors/safeway.js        the Safeway adapter (session, receipts, offers, clip; prices are a stub)
   popup/, options/          status popup and settings page
   test/                     node:test suites and synthetic fixtures
 mcp/                        read-only MCP sidecar, Python 3.12, package coupon_clipper_mcp

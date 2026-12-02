@@ -266,3 +266,157 @@ export function normalizeReceipt(raw, header = {}) {
     throw err;
   }
 }
+
+// ---- Offers (docs/safeway-api.md "Offer list") -------------------------------------------
+//
+// The field names here are the ones recorded in docs/safeway-api.md. Each raw offer becomes the
+// POST /api/v1/offers shape in docs/api.md; the raw object is dropped.
+
+export const MAX_OFFER_NAME = 300;
+export const MAX_OFFER_DESCRIPTION = 2000;
+const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _./&-]*$/;
+// Epoch milliseconds the server will take: 2000-01-01 to 2100-01-01.
+const MIN_EPOCH_MS = 946_684_800_000;
+const MAX_EPOCH_MS = 4_102_444_800_000;
+
+// A program or type code ('SC', 'ITEM_DISCOUNT', 'DELI CHICKEN'), or null.
+export function cleanCode(value) {
+  const text = cleanText(value, 64);
+  return text !== null && CODE_PATTERN.test(text) ? text : null;
+}
+
+// "1767225600000" (epoch ms, as a string or number) to "2026-01-01T00:00:00.000Z", or null.
+export function epochToIso(value) {
+  const text = typeof value === 'string' ? value.trim() : value;
+  const ms = typeof text === 'number' ? text : /^\d{1,15}$/.test(text || '') ? Number(text) : NaN;
+  if (!Number.isFinite(ms) || ms < MIN_EPOCH_MS || ms > MAX_EPOCH_MS) return null;
+  return new Date(Math.trunc(ms)).toISOString();
+}
+
+function parseAmount(value) {
+  const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof number === 'number' && Number.isFinite(number) && number >= 0 && number <= 1e9
+    ? number
+    : null;
+}
+
+function normalizeContinuity(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const progress = parseAmount(raw.progressValue);
+  const target = parseAmount(raw.targetValue);
+  if (progress === null || target === null) return null;
+  const continuity = { progress, target };
+  const units = cleanText(raw.units, 32);
+  if (units !== null) continuity.units = units;
+  return continuity;
+}
+
+const OFFER_STATUS = { U: 'unclipped', C: 'clipped' };
+
+// One gallery offer to the server's offer shape. Throws NormalizeError when the offer has no
+// usable ID, program, or status, since the server requires all three.
+export function normalizeOffer(raw, key) {
+  const offer_id = cleanId(pick(raw, 'offerId') ?? key);
+  if (offer_id === null) throw new NormalizeError('offer has no usable id');
+  const program = cleanCode(pick(raw, 'offerPgm'));
+  if (program === null) throw new NormalizeError(`offer ${offer_id}: missing or invalid offerPgm`);
+  const status = OFFER_STATUS[cleanText(pick(raw, 'status'), 4)];
+  if (!status) throw new NormalizeError(`offer ${offer_id}: unknown status`);
+
+  const offer = { offer_id, program, status };
+  const codes = [
+    ['program_type', pick(raw, 'offerProgramType', 'offerProtoType')],
+    ['promo_type', pick(raw, 'programType')],
+    ['promo_subtype', pick(raw, 'programSubType')],
+    ['usage_type', pick(raw, 'usageType')],
+  ];
+  for (const [field, value] of codes) {
+    const code = cleanCode(value);
+    if (code !== null) offer[field] = code;
+  }
+  const categories = raw && raw.hierarchies && Array.isArray(raw.hierarchies.categories)
+    ? raw.hierarchies.categories
+    : [];
+  const texts = [
+    ['name', pick(raw, 'name'), MAX_OFFER_NAME],
+    ['brand', pick(raw, 'brand'), MAX_OFFER_NAME],
+    ['description', pick(raw, 'description', 'ecomDescription'), MAX_OFFER_DESCRIPTION],
+    ['category', pick(raw, 'category') ?? categories[0], 100],
+    ['value_text', pick(raw, 'offerPrice'), 200],
+  ];
+  for (const [field, value, max] of texts) {
+    const text = typeof value === 'object' ? null : cleanText(value, max);
+    if (text !== null) offer[field] = text;
+  }
+  const regular = parseCents(pick(raw, 'regularPrice'));
+  if (regular !== null && regular >= 0) offer.regular_price_cents = regular;
+  const continuity = normalizeContinuity(pick(raw, 'continuity'));
+  if (continuity !== null) offer.continuity = continuity;
+  const starts = epochToIso(pick(raw, 'startDate'));
+  if (starts !== null) offer.starts_at = starts;
+  const ends = epochToIso(pick(raw, 'endDate'));
+  if (ends !== null) offer.ends_at = ends;
+  return offer;
+}
+
+// The offer list response to { offers, warnings }. Offers that cannot be normalized are left
+// out and described in warnings. A repeated offer ID keeps the first copy.
+export function normalizeOfferList(json) {
+  const gallery = json && typeof json === 'object' ? json.companionGalleryOffer : undefined;
+  if (!gallery || typeof gallery !== 'object') {
+    throw new NormalizeError('unrecognized offer list response');
+  }
+  const entries = Array.isArray(gallery) ? gallery.map((raw) => [undefined, raw]) : Object.entries(gallery);
+  const offers = [];
+  const warnings = [];
+  const seen = new Set();
+  for (const [key, raw] of entries) {
+    try {
+      const offer = normalizeOffer(raw, key);
+      if (seen.has(offer.offer_id)) continue;
+      seen.add(offer.offer_id);
+      offers.push(offer);
+    } catch (err) {
+      if (!(err instanceof NormalizeError)) throw err;
+      warnings.push(err.message);
+    }
+  }
+  return { offers, warnings };
+}
+
+// ---- Clip responses (docs/safeway-api.md "Clip") -----------------------------------------
+
+// UNVERIFIED: the capture saw only a successful clip. How Safeway reports an offer that is
+// already clipped is a guess: any message saying "already" clipped or added.
+const ALREADY_CLIPPED = /already\s+(?:been\s+)?(?:clipped|added|loaded)/i;
+
+export function isAlreadyClippedMessage(text) {
+  return typeof text === 'string' && ALREADY_CLIPPED.test(text);
+}
+
+// A short message for logs and the run record. Long digit runs (account numbers, if a message
+// ever carried one) are masked.
+export function safeMessage(value, max = 200) {
+  const text = cleanText(value, max * 2);
+  return text === null ? null : text.replace(/\d{6,}/g, '#').slice(0, max);
+}
+
+function itemMessage(item) {
+  const text = pick(item, 'errorMsg', 'errorMessage', 'message', 'errorDesc', 'errorCode');
+  return typeof text === 'object' ? null : safeMessage(text);
+}
+
+// The clip response to { ok, alreadyClipped?, error? }. Success is every item with status 1
+// and a "C" item for this offer, as recorded in docs/safeway-api.md.
+export function parseClipResponse(json, offerId) {
+  const items = json && Array.isArray(json.items) ? json.items : null;
+  if (!items || items.length === 0) return { ok: false, error: 'the clip response had no items' };
+  const good = (item) => item && Number(item.status) === 1;
+  const clipItem = items.find((item) => item && item.clipType === 'C' && String(item.itemId) === offerId);
+  if (clipItem && items.every(good)) return { ok: true };
+  const messages = items.filter((item) => !good(item)).map(itemMessage).filter(Boolean);
+  if (messages.some(isAlreadyClippedMessage)) return { ok: true, alreadyClipped: true };
+  if (!clipItem) return { ok: false, error: 'the clip response did not name this offer' };
+  const statuses = items.map((item) => `${item && item.clipType}=${item && item.status}`).join(', ');
+  return { ok: false, error: messages.length > 0 ? messages.join('; ') : `clip refused (${safeMessage(statuses)})` };
+}

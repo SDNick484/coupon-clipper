@@ -5,8 +5,11 @@
 // page. If the owner already has a safeway.com tab, it is used and left open. A tab this
 // module opened is always closed again. It never focuses a tab or a window: tabs are created
 // with active: false and no call here touches window focus.
+//
+// The tab it opens is the coupons page, because that page's own offer call is where the
+// extension sees the site's fixed request headers (lib/site-headers.js).
 
-import { SAFEWAY_ORIGIN, SESSION_SETTLE_MS, TAB_LOAD_TIMEOUT_MS } from './constants.js';
+import { SAFEWAY_ORIGIN, SAFEWAY_SESSION_URL, SESSION_SETTLE_MS, TAB_LOAD_TIMEOUT_MS } from './constants.js';
 
 function waitForLoad(chromeApi, tabId, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -45,7 +48,7 @@ export async function withSafewayTab(
   let tab = existing.find((t) => !t.discarded && t.status === 'complete') || existing[0];
   let opened = false;
   if (!tab) {
-    tab = await chromeApi.tabs.create({ url: `${SAFEWAY_ORIGIN}/`, active: false });
+    tab = await chromeApi.tabs.create({ url: SAFEWAY_SESSION_URL, active: false });
     opened = true;
     await waitForLoad(chromeApi, tab.id, loadTimeoutMs);
     await wait(settleMs);

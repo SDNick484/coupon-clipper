@@ -11,10 +11,23 @@
 //   ctx.emitClipEvents(events)    sends clip events, or queues them while the server is down
 //   ctx.adapter, ctx.server       the vendor adapter and the server client
 //   ctx.sleep, ctx.random         injected, so pacing is testable with a fake clock
+//   ctx.offers                    the normalized offer list, set by the offers step for clip
 
-import { CONSECUTIVE_FAILURE_STOP, DETAIL_PAUSE_MS, MAX_RECEIPTS_PER_REQUEST, RECEIPTS_BODY_BUDGET_BYTES } from './constants.js';
+import {
+  CLIP_ALLOWLIST,
+  CLIP_BATCH_PAUSE_MS,
+  CLIP_BATCH_SIZE,
+  CLIP_PAUSE_MS,
+  CONSECUTIVE_FAILURE_STOP,
+  DETAIL_PAUSE_MS,
+  MAX_ERROR_MESSAGE,
+  MAX_OFFERS_PER_SNAPSHOT,
+  MAX_RECEIPTS_PER_REQUEST,
+  OFFERS_BODY_BUDGET_BYTES,
+  RECEIPTS_BODY_BUDGET_BYTES,
+} from './constants.js';
 import { pause } from './pacing.js';
-import { ServerHttpError } from './server-client.js';
+import { ServerHttpError, ServerUnreachableError } from './server-client.js';
 
 function describe(err) {
   return err && err.message ? err.message : String(err);
@@ -128,9 +141,132 @@ export const receiptsStep = {
   },
 };
 
-// Offers, clip, and prices go here (issue #8; prices are not in v1):
-//   offersStep: list all offers and push the snapshot (server.postOffers).
-//   clipStep:   clip unclipped allowlisted offers with pacing and the stop rule, then
-//               ctx.emitClipEvents(...). Clipping needs only Safeway, so needsServer is false.
-//   pricesStep: skipped in v1 (getPrices is a stub).
-export const DEFAULT_STEPS = [sessionStep, receiptsStep];
+// 3. Offers: list the whole gallery and push it as one snapshot. The server expires stored
+// offers missing from a snapshot, so it is never split across requests, and an empty or
+// failed listing is never pushed. Listing needs only Safeway, so with the server down the
+// list is still taken for the clip step and only the push is skipped.
+export const offersStep = {
+  name: 'offers',
+  needsServer: false,
+  async run(ctx) {
+    let offers;
+    try {
+      offers = await ctx.adapter.listOffers();
+    } catch (err) {
+      ctx.fail('offers', `listing offers failed: ${describe(err)}`, { http_status: err.status });
+      return;
+    }
+    const warnings = ctx.adapter.takeWarnings ? ctx.adapter.takeWarnings() : [];
+    for (const warning of warnings) ctx.addError('offers', `offer left out: ${warning}`);
+    ctx.offers = offers;
+    ctx.counts.offers_seen = offers.length;
+
+    if (offers.length === 0) {
+      ctx.fail('offers', 'the offer list was empty, so no snapshot was pushed');
+      return;
+    }
+    if (ctx.serverDown) return;
+    if (offers.length > MAX_OFFERS_PER_SNAPSHOT || byteLength({ vendor: ctx.vendor, offers }) > OFFERS_BODY_BUDGET_BYTES) {
+      ctx.fail('offers', `the offer snapshot (${offers.length} offers) is over the server's limits, so it was not pushed`);
+      return;
+    }
+    try {
+      await ctx.server.postOffers(ctx.vendor, offers);
+    } catch (err) {
+      if (err instanceof ServerUnreachableError) {
+        ctx.markServerDown(err);
+        return;
+      }
+      throw err; // the runner records a server refusal; ctx.offers is set, so clipping goes on
+    }
+  },
+};
+
+// The offers the clip step may clip: unclipped, not yet ended, on the vendor's allowlist. Every
+// other program is recorded by the offers step and never clipped.
+export function clipTargets(offers, vendor, nowMs) {
+  const allowed = new Set(CLIP_ALLOWLIST[vendor] || []);
+  const seen = new Set();
+  return (offers || []).filter((offer) => {
+    if (!offer || offer.status !== 'unclipped' || !allowed.has(offer.program)) return false;
+    if (offer.ends_at && Date.parse(offer.ends_at) <= nowMs) return false;
+    if (seen.has(offer.offer_id)) return false;
+    seen.add(offer.offer_id);
+    return true;
+  });
+}
+
+async function clipOne(ctx, offer) {
+  try {
+    const result = await ctx.adapter.clip(offer);
+    return result && typeof result === 'object' ? result : { ok: false, error: 'the adapter gave no result' };
+  } catch (err) {
+    return { ok: false, error: describe(err), httpStatus: err && err.status };
+  }
+}
+
+function validStatus(status) {
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+}
+
+// 4. Clip (design 5.4 step 4). Pacing: a random 0.3 to 0.8 s before each clip, and a random
+// 15 to 25 s pause after every 12. Stop rule: 5 failures in a row end clipping, each recorded
+// with its HTTP status and message; a challenge, a lost session, or missing site headers end
+// it at once. Already clipped counts as success. No clip budget. Clip events go to the server
+// after every 12 clips and at the end (queued offline while it is down).
+export const clipStep = {
+  name: 'clip',
+  needsServer: false,
+  async run(ctx) {
+    if (!Array.isArray(ctx.offers)) return; // the offer list failed: nothing to clip
+    const targets = clipTargets(ctx.offers, ctx.vendor, ctx.now().getTime());
+    let pending = [];
+    const flush = async () => {
+      if (pending.length === 0) return;
+      const events = pending;
+      pending = [];
+      await ctx.emitClipEvents(events);
+    };
+
+    let consecutive = 0;
+    for (const [index, offer] of targets.entries()) {
+      if (index > 0 && index % CLIP_BATCH_SIZE === 0) {
+        await flush();
+        await pause(ctx, CLIP_BATCH_PAUSE_MS);
+      }
+      await pause(ctx, CLIP_PAUSE_MS);
+      const result = await clipOne(ctx, offer);
+      const clipped_at = ctx.now().toISOString();
+      if (result.ok) {
+        consecutive = 0;
+        ctx.counts.offers_clipped += 1;
+        pending.push({ offer_id: offer.offer_id, clipped_at, result: 'ok' });
+        continue;
+      }
+
+      consecutive += 1;
+      ctx.counts.clip_failures += 1;
+      const message = String(result.error || 'clip failed').slice(0, MAX_ERROR_MESSAGE);
+      const http_status = validStatus(result.httpStatus);
+      const event = { offer_id: offer.offer_id, clipped_at, result: 'error', error: message };
+      if (http_status) event.http_status = http_status;
+      pending.push(event);
+      ctx.addError('clip', `offer ${offer.offer_id}: ${message}`, { http_status, offer_id: offer.offer_id });
+      if (result.stop) {
+        ctx.addError('clip', 'stopped clipping: the page needs attention (see the error before this one)');
+        break;
+      }
+      if (consecutive >= CONSECUTIVE_FAILURE_STOP) {
+        ctx.addError(
+          'clip',
+          `stopped clipping after ${CONSECUTIVE_FAILURE_STOP} failures in a row (possible cap or throttling)`,
+        );
+        break;
+      }
+    }
+    await flush();
+  },
+};
+
+// Prices (design 5.4 step 5) are not in v1: getPrices is a stub, so there is no prices step.
+export const DEFAULT_STEPS = [sessionStep, receiptsStep, offersStep, clipStep];
