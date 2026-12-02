@@ -532,6 +532,7 @@ def test_offer_snapshot_records_new_offers(api, db, clock):
         "offers_changed": 0,
         "offers_unchanged": 0,
         "offers_expired": 0,
+        "prices_observed": 0,
     }
     offers = stored_offers(db)
     first = offers["1000001"]
@@ -567,6 +568,7 @@ def test_offer_snapshot_records_changed_and_expired_offers(api, db, clock):
         "offers_changed": 1,
         "offers_unchanged": 1,
         "offers_expired": 1,
+        "prices_observed": 0,
     }
     offers = stored_offers(db)
     assert offers["1000001"]["first_seen"] == "2026-12-02T18:00:00Z"

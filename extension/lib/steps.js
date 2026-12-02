@@ -141,7 +141,8 @@ export const receiptsStep = {
   },
 };
 
-// 3. Offers: list the whole gallery and push it as one snapshot. The server expires stored
+// 3. Offers: list the whole gallery and push it as one snapshot. Price-type offers in it become
+// price observations on the server (design 5.4 step 5, see the comment in the push below). The server expires stored
 // offers missing from a snapshot, so it is never split across requests, and an empty or
 // failed listing is never pushed. Listing needs only Safeway, so with the server down the
 // list is still taken for the clip step and only the push is skipped.
@@ -171,7 +172,13 @@ export const offersStep = {
       return;
     }
     try {
-      await ctx.server.postOffers(ctx.vendor, offers);
+      const result = await ctx.server.postOffers(ctx.vendor, offers);
+      // The server ties price-type offers (PD/BASE) to products and records them as price
+      // observations (server/coupon_clipper/offer_prices.py), at most once a day per offer, so
+      // there is no separate prices request to make. It reports how many it recorded.
+      if (result && Number.isInteger(result.prices_observed) && result.prices_observed > 0) {
+        ctx.counts.prices_observed += result.prices_observed;
+      }
     } catch (err) {
       if (err instanceof ServerUnreachableError) {
         ctx.markServerDown(err);
@@ -268,5 +275,7 @@ export const clipStep = {
   },
 };
 
-// Prices (design 5.4 step 5) are not in v1: getPrices is a stub, so there is no prices step.
+// Prices (design 5.4 step 5): there is no separate step. getPrices (a store price lookup) is a
+// stub because no working lookup exists, and the price-type offers in the snapshot are turned
+// into price observations by the server when the offers step pushes it.
 export const DEFAULT_STEPS = [sessionStep, receiptsStep, offersStep, clipStep];

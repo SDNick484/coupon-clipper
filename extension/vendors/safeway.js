@@ -1,5 +1,8 @@
 // The Safeway vendor adapter (design 5.2): session check, receipts, offers, and clipping.
-// Prices are a stub: no working price lookup exists yet (design 5.4 step 5).
+// getPrices is a stub: no working price lookup exists yet (design 5.4 step 5). Price-type offers
+// (PD/BASE: offerPrice and regularPrice) need nothing more here: normalizeOffer keeps them as
+// value_text and regular_price_cents, and the server turns them into price observations when the
+// offers step pushes the snapshot.
 //
 // Safeway's calls only work from inside a safeway.com page (design 5.3), so the adapter never
 // calls Safeway itself. It is given `exec(func, args)`, which runs a function in the page's
