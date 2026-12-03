@@ -7,7 +7,10 @@ const manifest = JSON.parse(readFileSync(new URL('manifest.json', root), 'utf8')
 
 test('the manifest is MV3 with only the permissions the design allows', () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.host_permissions, ['https://www.safeway.com/*']);
+  // One host per line, in the same order as manifest.json; a new store adds its own lines.
+  assert.deepEqual(manifest.host_permissions, [
+    'https://www.safeway.com/*',
+  ]);
   // webRequest observes (never blocks or changes) the page's own requests to safeway.com, to
   // read the site's fixed headers at runtime (lib/site-headers.js). No webRequestBlocking.
   assert.deepEqual([...manifest.permissions].sort(), ['alarms', 'scripting', 'storage', 'webRequest']);
