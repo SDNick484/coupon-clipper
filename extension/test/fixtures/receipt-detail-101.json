@@ -1,7 +1,117 @@
 {
-  "transactionId": "900000000101",
-  "items": [
-    {"upc": "000000001001", "bpn": "100000001", "name": "Example Diet Cola 12 Pack", "department": "Beverages", "quantity": 1, "weightItem": false, "regularPrice": "8.99", "discount": "2.00", "reducedPrice": "6.99", "regularTotal": "8.99", "discountTotal": "2.00", "reducedTotal": "6.99", "discountTypes": "Savings:0.58|Sale Savings:0.99|Savings:0.43"},
-    {"upc": "4048", "bpn": "", "name": "Example Bananas", "department": "Produce", "quantity": "1.45", "weightItem": "true", "regularPrice": "0.69", "discount": "0.00", "reducedPrice": "0.69", "regularTotal": "1.00", "discountTotal": "0.00", "reducedTotal": "1.00", "discountTypes": ""}
+  "receipts": [
+    {
+      "posDateTime": "2026-11-20T18:57:00",
+      "dateString": "Nov 20, 2026",
+      "timeString": "06:57 PM",
+      "storeId": "9999",
+      "storeName": "Example Store 9999",
+      "banner": "safeway",
+      "address": {
+        "line1": "1 Example Way",
+        "line2": "Suite 0",
+        "city": "Exampleville",
+        "state": "XX",
+        "zipcode": "00000",
+        "country": "US"
+      },
+      "phone": "555-0100",
+      "workStationId": "99",
+      "operatorId": "999",
+      "transactionCount": 101,
+      "transactionId": "000000000000000000000000101",
+      "barCode": "00000000000000000000101",
+      "regularPriceTotal": "13.48",
+      "discountTotal": "2.00",
+      "reducedPriceTotal": "11.48",
+      "returnsTotal": "0.00",
+      "finalTotal": "11.48",
+      "tax": { "taxableAmount": "0.00", "amount": "0.00", "percent": "0.00" },
+      "taxAmount": 0,
+      "loyalty": {
+        "id": "00000000099",
+        "discountTotal": "2.00",
+        "pointsAwarded": 11,
+        "programId": "EXAMPLE",
+        "accountId": "example-account-0001"
+      },
+      "clubcard": "00000000099",
+      "hhid": "00000000098",
+      "tenders": [{ "type": "Credit", "amount": "11.48", "last4CardNumber": "0000" }],
+      "paymentType": "Credit/Debit",
+      "last4CardNumber": "0000",
+      "basketDiscounts": [],
+      "discountTotals": [
+        { "category": "Savings", "amount": "0.75" },
+        { "category": "Sale Savings", "amount": "1.25" }
+      ],
+      "itemCount": 3,
+      "firstThreeBpn": ["100000001", "100000003"],
+      "includesFuel": false,
+      "includesReturn": false,
+      "emailingEnabled": true,
+      "savedAt": "2026-11-20T18:58:00.000Z",
+      "items": [
+        {
+          "lineItemType": "Sale",
+          "id": "00000001001",
+          "bpn": "100000001",
+          "name": "Example Diet Cola 12 Pack",
+          "department": "Beverages",
+          "quantity": 1,
+          "weightItem": false,
+          "isFuel": false,
+          "regularPrice": "8.99",
+          "discount": "2.00",
+          "reducedPrice": "6.99",
+          "regularPriceTotal": "8.99",
+          "discountTotal": "2.00",
+          "reducedPriceTotal": "6.99",
+          "discounts": [
+            { "code": "9001", "amount": "0.75", "category": "Savings" },
+            { "code": "9002", "amount": "1.25", "category": "Sale Savings" }
+          ],
+          "discountTotals": [
+            { "category": "Savings", "amount": "0.75" },
+            { "category": "Sale Savings", "amount": "1.25" }
+          ]
+        },
+        {
+          "lineItemType": "Sale",
+          "id": "4999",
+          "name": "Example Bananas",
+          "department": "Produce",
+          "quantity": 1.45,
+          "weightItem": true,
+          "isFuel": false,
+          "regularPrice": "0.69",
+          "discount": "0.00",
+          "reducedPrice": "0.69",
+          "regularPriceTotal": "1.00",
+          "discountTotal": "0.00",
+          "reducedPriceTotal": "1.00",
+          "discounts": [],
+          "discountTotals": []
+        },
+        {
+          "lineItemType": "Sale",
+          "id": "99999",
+          "bpn": "100000003",
+          "name": "Example Sourdough Loaf",
+          "department": "Bakery",
+          "quantity": 1,
+          "weightItem": false,
+          "isFuel": false,
+          "regularPrice": "3.49",
+          "discount": "0.00",
+          "reducedPrice": "3.49",
+          "regularPriceTotal": "3.49",
+          "discountTotal": "0.00",
+          "reducedPriceTotal": "3.49",
+          "discounts": [],
+          "discountTotals": []
+        }
+      ]
+    }
   ]
 }

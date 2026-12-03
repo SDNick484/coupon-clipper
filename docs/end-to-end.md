@@ -12,10 +12,13 @@ something.
 
 The five open questions:
 
-1. The real field names in the receipt list and receipt detail responses (step 7).
+1. The real field names in the receipt list and receipt detail responses. Settled by a capture
+   on 2026-12-02 ([`safeway-api.md`](safeway-api.md) "Receipts"); step 7 now only confirms the
+   sync, the purchase time zone, and the tax.
 2. Whether the site headers are captured, and whether the session tab on the coupons page works
    (steps 8 and 11).
-3. How Safeway reports an offer that is already clipped (step 4, read in step 10).
+3. How Safeway reports an offer that is already clipped. Settled by a capture on 2026-12-02
+   (`EMJOC4007E`, [`safeway-api.md`](safeway-api.md) "Clip"); step 4 now only confirms it.
 4. What a bot challenge or a signed-out session looks like to the extension (steps 12 and 13).
 5. Whether price-type offers (`PD` and `BASE`) tie to the product names on your receipts
    (step 14).
@@ -55,7 +58,7 @@ pull request, or a chat.**
 - **Read the extension's secrets only by name.** The site headers are API credentials. Print the
   header names, never the values, as shown in step 8.
 - **Never use real values in a bug report.** Write `9999` for a store, `1000001` for an offer,
-  `900000000101` for a receipt, `<club card>` for the loyalty number.
+  `aaaa00000000000000000101` for a receipt, `<club card>` for the loyalty number.
 
 ## 1. Prepare the server
 
@@ -96,44 +99,32 @@ You will tick it again in step 16. **Run now** works either way.
 Click the extension icon. Expect: **Last good run: never**, **Safeway: unknown**, **Server: not
 contacted yet**.
 
-## 4. Prepare Safeway, and settle the "already clipped" response
+## 4. Prepare Safeway, and confirm the "already clipped" response
+
+How Safeway answers a clip for an offer that is already clipped was captured on 2026-12-02:
+HTTP 200, each item with `status` 0, `errorCd` and `faultCode.code` `EMJOC4007E`, and the message
+`Duplicate, item already clipped` ([`safeway-api.md`](safeway-api.md) "Clip"). The extension
+counts that as a success. This step is now a quick confirmation that it has not changed.
 
 In the same Chrome:
 
 1. Close every safeway.com tab. Open a new tab at
-   `https://www.safeway.com/foru/coupons-deals.html` and sign in if asked. Wait for the offers
-   to appear.
+   `https://www.safeway.com/loyalty/coupons-deals` (the old `/foru/coupons-deals.html` redirects
+   there) and sign in if asked. Wait for the offers to appear.
 2. Press **F12** to open DevTools, click the **Network** tab, tick **Preserve log**, and type
    `clip` in the filter box. Press Ctrl+R to reload the page, so that the page's own traffic is
    made while the extension is already listening. This matters for step 8.
 3. In the page, click **Clip** on one offer you would use anyway. A request named `clip` appears
-   in the list (a `POST`, its URL contains `/abs/pub/web/j4u/api/offers/clip`).
-4. Click that request, open **Response**, and look at it: the documented success is HTTP 200
-   with each entry in `items` having `status` of `1` ([`safeway-api.md`](safeway-api.md)
-   "Clip"). Save it with **Copy response** to `clip-first.json` in the captures folder.
-5. **Settles 3.** Right-click the same request in the list and choose **Replay XHR**. This
-   sends the identical request a second time, which clips an offer that is already clipped. One
-   extra call, once. If your Chrome has no **Replay XHR**, skip this step and record that you
-   did. Do not use **Copy as fetch** instead: that copy carries your token.
-6. A new `clip` request appears. Open its **Response**, note the HTTP status shown in **Headers**,
-   and save the response as `clip-again.json`.
-
-What the extension does with that second response, so you can compare it with what you see:
-
-- HTTP 200 with `items` whose `status` is still `1`: counted as success. Nothing else needed.
-- Any entry with `status` other than `1`, or an HTTP error, and a message in one of the fields
-  `errorMsg`, `errorMessage`, `message`, `errorDesc`, or `errorCode` (for an HTTP error, one of
-  `message`, `errorMessage`, `errorMsg`, `error`, or `errors[0].message`): it is counted as
-  "already clipped" and as a success **only if the message matches** "already clipped",
-  "already been clipped", "already added", or "already loaded" (any case). Any other wording
-  is counted as a **clip failure**, and five failures in a row stop clipping.
-
-Record: the HTTP status, which field held the message, and the exact words. If the words do not
-match the list above, that is a change to `ALREADY_CLIPPED` in
-`extension/vendors/safeway-normalize.js`. Only a race (someone clips an offer between the
-extension listing and clipping it) can reach this path in practice, because the extension only
-tries offers the gallery says are unclipped, so a mismatch is low risk, but it is the case where
-a few counted failures could stop a run early.
+   in the list (a `POST`, its URL contains `/abs/pub/web/j4u/api/offers/clip`). Its **Response**
+   should be HTTP 200 with each entry in `items` having `status` of `1`.
+4. Optional: right-click the same request and choose **Replay XHR** (newer Chrome calls it
+   **Resend**). This clips the same offer a second time, one extra call, once. Do not use
+   **Copy as fetch** instead: that copy carries your token. Open the new request's
+   **Response** and check that `items[0].errorCd` is still `EMJOC4007E`. If it is something
+   else, record the code and the message (not the IDs): that is a change to
+   `ALREADY_CLIPPED_CODE` in `extension/vendors/safeway-normalize.js`. Until then the extension
+   still accepts a message saying "already clipped", so a changed code with the same words is
+   harmless.
 
 Leave this tab open, on the coupons page. The run will use it.
 
@@ -184,21 +175,21 @@ What each problem looks like:
 
 | Popup shows | It means | Go to |
 |---|---|---|
-| `receipts: listing receipts failed: unrecognized receipt list response`, or `receipts: receipt list entry N: ...`, or `receipts: receipt <id>: ... no line items ...`, or `... line N: missing or invalid upc` | The receipt field names differ from the guesses | Step 7 |
+| `receipts: listing receipts failed: unrecognized receipt list response`, or `receipts: receipt list entry N: ...`, or `receipts: receipt <id>: ... unrecognized receipt detail response` or `... no line items ...`, or `... line N: missing or invalid id (UPC)` | The receipt response no longer has the captured shape | Step 7 |
 | `receipts: listing receipts failed: could not find the loyalty number in the page` | The scan of the page's session storage for the Club Card number found nothing | Step 7, "no loyalty number" |
 | `offers: listing offers failed: Safeway's site headers were not seen ...` | The header capture did not work | Step 8 |
-| `offers: listing offers failed: could not find the store in the page` | `abJ4uCoupons` was not in local storage yet | Reload the coupons page, wait for the offers to appear, **Run now** again. Record that it happened. |
+| `offers: listing offers failed: could not find the store in the page` | `abJ4uCoupons` was not in local storage. It is missing on the purchases page, so this happens when the open safeway.com tab is not the coupons page | Open the coupons page in that tab, wait for the offers to appear, **Run now** again. Record that it happened. |
 | `clip: offer <id>: HTTP 4xx` repeated, then `stopped clipping after 5 failures in a row (possible cap or throttling)` | A clip cap or throttle, or a bad request | Record the HTTP status and message of the first failure, and how many clips succeeded first. That is the cap question the design left open. |
 | `clip: ... possibly a challenge; not answered` | Safeway served a page instead of JSON | Step 13 |
-| `session: signed out of safeway.com`, `!` badge | No session token in the page | Step 12 |
+| `session: signed out of safeway.com`, `!` badge | No `SWY_SHOP_TOKEN` in the page (or it has expired) | Step 12 |
 | `Server: server unreachable` and `Queued` greater than 0 | The server is down or the address is wrong; clipping still happened and the events are queued | Fix the address ([`deploy.md`](deploy.md) section 4), **Run now** again |
 
-## 7. Settles 1: the receipt field names
+## 7. Receipts synced (field names settled by capture)
 
-`docs/safeway-api.md` records the receipt endpoints but not the response fields. The extension
-reads each field through a list of guessed names (`pick(...)` in
-`extension/vendors/safeway-normalize.js`, and the list wrapper in `receiptListFrom` in
-`extension/vendors/safeway.js`) and takes the first name that is present.
+The receipt response shapes were captured from the live site on 2026-12-02 and are recorded in
+[`safeway-api.md`](safeway-api.md) "Receipts". The extension reads those names directly, so this
+step only confirms the sync, and checks the two things the masked capture could not show: the
+time zone of `posDateTime`, and the tax field.
 
 **Did receipts sync?** Any of these:
 
@@ -207,6 +198,8 @@ reads each field through a list of guessed names (`pick(...)` in
   ```sh
   curl -s 'http://192.0.2.10:8790/api/v1/known-receipts?vendor=safeway' | jq '.receipt_ids | length'
   ```
+  Expect about 12 months of receipts. Each ID is 24 hex characters, like the `_id` in the
+  purchases page's address (`/order-account/orders/instore/<_id>`).
 - On the app host:
   ```sh
   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
@@ -214,65 +207,48 @@ reads each field through a list of guessed names (`pick(...)` in
   ```
   Expect an `extension` row, with a newest date close to your last shopping trip.
 
-**What a good receipt looks like on the server.** Spot-check one:
+**What a good receipt looks like on the server.** Spot-check one against the same receipt on
+the purchases page (`https://www.safeway.com/order-account/orders`):
 
 ```sh
 sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
-  "select r.purchase_date, r.purchase_time, r.item_count, r.final_total_cents,
+  "select r.purchase_date, r.purchase_time, r.store_id, r.item_count, r.final_total_cents,
+          r.tax_cents, r.basket_discount_cents,
           (select count(*) from line_items l where l.receipt_id = r.id) as lines
    from receipts r where r.source = 'extension' order by r.purchase_date desc limit 3;"
 ```
 
-`item_count` and `lines` should be about equal, and `final_total_cents` should match the
-receipt on your Safeway account. A column that is empty (NULL) on every row means that field's
-name was not recognized and was silently left out. That is allowed for the optional fields, but
-it is what to report.
+- `purchase_date` and `purchase_time` should be the date and time the purchases page shows. The
+  extension takes them from the page's own display strings (`dateString`, `timeString`). If they
+  are off by some hours, or an evening trip shows the next day, record by how many hours.
+- `tax_cents` should be the receipt's tax, in cents. It comes from `tax.amount`. If it is empty
+  on every row, or 100 times too small or too large, record that: the other candidate is the
+  integer `taxAmount`.
+- `item_count` and `lines` should be about equal, and `final_total_cents` should match the
+  receipt.
+- `basket_discount_cents` is empty (NULL) on a receipt without a basket discount. That is
+  expected.
 
-**The names the extension needs.** If receipts did not sync, or a column is always empty,
-compare against these. The first name present wins.
+**If it did not work**, the popup's **Last errors** names the problem, for example
+`receipts: listing receipts failed: unrecognized receipt list response` or
+`receipts: receipt <id>: line N: missing or invalid id (UPC)`. That means the site changed the
+shape since the capture. Copy the error text, and make shapes (step 0) of one list response and
+one detail response: in the tab's DevTools, Network, filter `instore`. The list's request payload
+has `client-section` in it, the detail's has `id`. Do **not** copy the request payload: it holds
+your Club Card number and token. Copy only the **Response**. The fix is a change to
+`extension/vendors/safeway-normalize.js`, its fixtures, and `safeway-api.md`, in its own issue.
 
-| Needed | Names tried | Required |
-|---|---|---|
-| The list: where the array is | the response itself, or `receipts`, `orders`, `transactions`, `data`, `items` | yes |
-| Receipt ID | `receipt_id`, `receiptId`, `transactionId`, `id` | yes |
-| Date | `purchase_date`, `purchaseDate`, `date`, `transactionDate` (ISO, or `MM/DD/YYYY`) | yes |
-| Time | `purchase_time`, `purchaseTime`, `transactionTime`, `time` | no |
-| Store | `store_id`, `storeId` | no |
-| Item count | `item_count`, `itemCount` | no |
-| Totals | `regular_total`/`regularTotal`, `discount_total`/`discountTotal`, `final_total`/`finalTotal`, `tax`/`taxAmount` | no |
-| Basket discount | `basket_discounts`, `basketDiscounts` | no |
-| Detail: the lines | `line_items`, `lineItems`, `items` | yes |
-| Line UPC | `upc`, `upcCode`, `itemCode` | yes |
-| Line quantity | `quantity`, `qty`, `weight` | yes |
-| Line name | `name`, `itemName`, `description` | no (defaults to "Item name not found") |
-| Line BPN | `bpn`, `baseProductNumber` | no |
-| Line department | `department`, `departmentName` | no |
-| Line prices | `regular_price`/`regularPrice`, `discount`/`discountAmount`, `reduced_price`/`reducedPrice`, and the `_total` forms | no |
-| Line discount types | `discount_types`, `discountTypes`, `discounts` (a string like `Savings:0.58\|Sale Savings:0.99`, or a list of `{type, amount}`) | no |
+**No loyalty number.** The capture found the Club Card number in session storage under
+`com.adobe.reactor.dataElements.user: clubCardNumber`, which the extension's scan (keys whose
+name contains "club card" or "loyalty") finds. If the popup still says
+`could not find the loyalty number in the page`, check in DevTools, **Application**, **Session
+storage**, `https://www.safeway.com`, whether that key exists, and write down the **names** of
+keys that look related. Do not copy their values.
 
-**If it did not work, capture:**
-
-1. The exact text under **Last errors**, copied from the popup.
-2. The shape of the list response, and of one detail response. In the tab's DevTools, Network,
-   filter `instore`. There are two kinds of `POST` to that path. The list's request payload
-   has `client-section` in it, the detail's has `id`. Do **not** copy the request payload: it
-   holds your Club Card number and token. Copy only the **Response** of one of each, save them as
-   `receipts-list.json` and `receipt-detail.json` in the captures folder, and make shapes as in
-   step 0.
-3. Whether the responses have a wrapper object, and the names of the fields from the table.
-
-The fix is a change to the alias lists, plus the fixtures under `extension/test/fixtures/`. It is
-a code change, so it goes in its own issue, with the shapes (not the values) attached.
-
-**No loyalty number.** The adapter finds your Club Card number by scanning every key in the
-page's session storage whose name contains "club card" or "loyalty" for a run of 6 to 24 digits.
-If that finds nothing, receipts cannot be requested. To find where the page keeps it without
-copying it: in DevTools, **Application**, **Session storage**, `https://www.safeway.com`, and
-write down the **names** of keys that look related. Do not copy their values.
-
-**Receipt IDs against the CSV (only if you imported one).** The import and the extension must use
-the same receipt ID, or the first run stores every receipt twice and your purchase counts double.
-Check, on the app host:
+**Receipt IDs against the CSV (only if you imported one).** The CSV export's `receipt_id` and the
+site's `_id` have the same 24-hex form, so the import and the extension should name a receipt the
+same way. Confirm it, because a mismatch stores every receipt twice and doubles your purchase
+counts. On the app host:
 
 ```sh
 sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
@@ -354,8 +330,9 @@ Expected, since everything is already done:
   is clipped, so there is nothing to try.
 - **Last run: `ok`**, and **Last good run** is now.
 - No `clip` lines under **Last errors**. If there are some, copy the **exact** message: those are
-  offers the site still lists as unclipped, and what it said when the extension tried is the
-  other half of step 4's answer (settles 3).
+  offers the site still lists as unclipped, and what it said when the extension tried. An
+  `EMJOC4007E` answer is counted as already clipped, not listed here, so anything listed is a
+  different refusal.
 - The receipts table has the same number of rows as before the second run:
   ```sh
   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db "select count(*) from receipts;"
@@ -371,11 +348,11 @@ During step 10 the extension had no tab to use, so it had to open one. While the
    ```js
    (await chrome.tabs.query({url: 'https://www.safeway.com/*'})).map(t => t.url)
    ```
-   Expect `https://www.safeway.com/foru/coupons-deals.html`.
+   Expect `https://www.safeway.com/loyalty/coupons-deals`.
 3. The tab closes itself when the run ends. A tab the run opened is always closed afterwards.
 
 This second run is also the test of whether a fresh tab, given about 4 seconds to settle, has what
-the run needs: the session cookie, the store in local storage, and (for the headers) a first
+the run needs: the session token global, the store in local storage, and (for the headers) a first
 offer call from the page. If the run reports **signed out**, the site headers were not seen, or
 no store, although you are signed in, record which, and how long the page took to show offers
 (the settle time is `SESSION_SETTLE_MS` and the header wait is `SITE_HEADERS_WAIT_MS`, both in
@@ -386,11 +363,21 @@ no store, although you are signed in, record which, and how long the page took t
 Do this only after the earlier steps passed. It signs you out of Safeway and back in.
 
 1. Open `https://www.safeway.com`, and sign out using the site's own menu.
-2. Open DevTools on that tab, **Application**, **Cookies**, `https://www.safeway.com`. Look for a
-   cookie named `SWY_SSO_TOKEN`. Record whether it is gone after sign-out.
-3. Sign in again, and look again. Record whether the **HttpOnly** column is ticked for
-   `SWY_SSO_TOKEN`. **If it is ticked**, the extension cannot read it (it reads
-   `document.cookie`) and will always report signed out. That would be a code change.
+2. The capture already settled where the token lives: it is not a readable cookie, but the
+   page's global `window.AB.userInfo.SWY_SHOP_TOKEN` (see [`safeway-api.md`](safeway-api.md)
+   "Session and auth"), which the extension reads from inside the page. What is still unknown is
+   what a **signed-out** page has there. In DevTools on that tab, **Console**, run this, which
+   prints only whether a token is there and when it expires, never the token:
+   ```js
+   (() => { const t = window.AB?.userInfo?.SWY_SHOP_TOKEN;
+     if (!t) return 'no token';
+     try { return 'token, exp ' + new Date(JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000).toISOString(); }
+     catch { return 'token, not a JWT'; } })()
+   ```
+   Record the result. `no token` is what the extension needs. If it prints a token with a
+   future expiry while signed out (a guest token), the extension would think it is signed in, and
+   the receipt calls would fail instead: record it, because that is a code change.
+3. Sign in again, and run the same line. Expect `token, exp ...` with a time in the future.
 4. Sign out again, close that tab, and click **Run now**.
 
 Expected, because the session step is the first thing a run does and a signed-out result ends
@@ -421,7 +408,7 @@ A challenge reaches the extension as a response that is HTML where JSON was expe
 extension reports it, never answers it, and never retries it:
 
 - In the popup, **Last errors** shows lines like
-  `receipts: receipt 900000000101: HTTP 200 (not JSON, possibly a challenge; not answered)`, or
+  `receipts: receipt aaaa00000000000000000101: HTTP 200 (not JSON, possibly a challenge; not answered)`, or
   `offers: listing offers failed: HTTP 403 (not JSON, possibly a challenge; not answered)`,
   or `clip: offer 1000001: HTTP 200 (not JSON, ...)`. The status after the words HTTP may be 200
   or an error.
@@ -525,8 +512,8 @@ From here, runs happen on their own, about every 6 hours while Chrome is open.
 
 ## 17. Clean up, and what to hand back
 
-- In the captures folder, delete anything you will not need (`clip-first.json`, `clip-again.json`,
-  the receipt files) once you have the shapes. They contain your data.
+- In the captures folder, delete anything you will not need (the receipt files, any saved
+  responses) once you have the shapes. They contain your data.
 - In the checkout, `git status` should be clean.
 - Delete the database copy from step 1 when you are satisfied, or keep it for a week.
 
@@ -535,20 +522,20 @@ and made-up values only:
 
 | # | Question | Answer to record |
 |---|---|---|
-| 1 | Receipt field names | Did receipts sync? If not, the shapes of the list and detail responses and the popup error text. Do the CSV and extension receipt IDs agree? |
+| 1 | Receipts | Did receipts sync? Do the purchase date and time match the purchases page? Is `tax_cents` right? Do the CSV and extension receipt IDs agree? If not synced, the popup error text and the shapes. |
 | 2a | Site headers | Were the three header names seen? On which request path? Did a page loaded before the extension need a reload? |
-| 2b | Session tab | Did the run open `/foru/coupons-deals.html` in the background without taking focus, and close it? Was the settle time enough? |
-| 3 | Already clipped | The HTTP status, the field that held the message, and the exact words. |
-| 4a | Signed out | Does `SWY_SSO_TOKEN` disappear? Is it HttpOnly? Did an hours-old tab read as signed out? |
+| 2b | Session tab | Did the run open `/loyalty/coupons-deals` in the background without taking focus, and close it? Was the settle time enough? |
+| 3 | Already clipped | Only if step 4's optional resend showed a code other than `EMJOC4007E`: the code and the message. |
+| 4a | Signed out | Does a signed-out page have a `SWY_SHOP_TOKEN` (the step 12 console line)? Did the run report signed out? Did an hours-old tab read as signed out? |
 | 4b | Challenge | Did one ever appear? Which call, what status, what the page said. |
 | 5 | Price offers | `prices_observed`, and whether the pairs were right. Three offer and receipt name pairs if it was 0. |
 | - | Clip cap or throttle | How many clips before the first failure, and the status and message. |
 | - | Run time | How long the first run took. |
 
-When the answers change the code or the notes, the places are: the alias lists in
-`extension/vendors/safeway-normalize.js` and `extension/vendors/safeway.js`; `ALREADY_CLIPPED`
-in the same normalizer; `extension/lib/site-headers.js`; and `docs/safeway-api.md`, which should
-get the receipt response shapes (placeholders only) once you have them.
+When the answers change the code or the notes, the places are: the receipt field names in
+`extension/vendors/safeway-normalize.js` and the token lookup in `extension/vendors/safeway.js`;
+`ALREADY_CLIPPED` in the same normalizer; `extension/lib/site-headers.js`; and
+`docs/safeway-api.md`, which records the receipt response shapes (placeholders only).
 
 ## If you need to undo the first run
 

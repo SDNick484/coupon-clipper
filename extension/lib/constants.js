@@ -36,7 +36,8 @@ export const OFFERS_BODY_BUDGET_BYTES = 1_900_000; // server body limit is 2 MiB
 export const SAFEWAY_ORIGIN = 'https://www.safeway.com';
 // The page a run opens when the owner has no safeway.com tab. The coupons page makes the
 // site's own offer call, which is where the fixed site headers are seen (lib/site-headers.js).
-export const SAFEWAY_SESSION_URL = `${SAFEWAY_ORIGIN}/foru/coupons-deals.html`;
+// The old /foru/coupons-deals.html now redirects here (capture of 2026-12-02).
+export const SAFEWAY_SESSION_URL = `${SAFEWAY_ORIGIN}/loyalty/coupons-deals`;
 // How long the offer and clip calls wait for the site headers to be seen in the page's traffic.
 export const SITE_HEADERS_WAIT_MS = 15000;
 export const SESSION_SETTLE_MS = 4000; // let the page's own session refresh finish

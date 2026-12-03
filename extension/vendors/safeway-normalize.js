@@ -1,11 +1,10 @@
 // Pure functions that turn Safeway's raw receipt data into the payload shapes in docs/api.md
 // "## Ingest". Safeway's raw payload is dropped here and never stored or forwarded.
 //
-// UNVERIFIED: docs/safeway-api.md records the receipt endpoints but not the response field
-// names. The raw names below are assumptions, taken from the columns of the owner's CSV export
-// (design 6.6) plus common camelCase variants. Each field is read through pick() so the first
-// name that is present wins. When someone captures a real receipt response, adjust the alias
-// lists here and the fixtures in extension/test/fixtures/.
+// The receipt field names are the ones captured from the live instore responses on 2026-12-02
+// and recorded in docs/safeway-api.md "Receipts". Each output field is built from named input
+// fields only, so nothing else in the response (the Club Card number, household ID, loyalty
+// block, tenders, card digits, store address, or phone) can reach the server.
 
 export const MAX_CENTS = 10_000_000; // the server's money limit
 export const MAX_LINE_ITEMS = 500;
@@ -101,23 +100,58 @@ function realDate(year, month, day) {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
 }
 
+function formatDate(year, month, day) {
+  if (!realDate(year, month, day)) return null;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 // "2026-11-20", an ISO date-time starting with one, or "11/20/2026" to "2026-11-20".
 export function normalizeDate(value) {
   if (typeof value !== 'string') return null;
   const text = value.trim();
   let match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
-  let year;
-  let month;
-  let day;
-  if (match) {
-    [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  } else if ((match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))) {
-    [year, month, day] = [Number(match[3]), Number(match[1]), Number(match[2])];
-  } else {
-    return null;
+  if (match) return formatDate(Number(match[1]), Number(match[2]), Number(match[3]));
+  if ((match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))) {
+    return formatDate(Number(match[3]), Number(match[1]), Number(match[2]));
   }
-  if (!realDate(year, month, day)) return null;
-  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return null;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+// The receipt's display date, "Nov 9, 2026", to "2026-11-09". Null when it is not that form.
+export function normalizeDisplayDate(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.trim().match(/^([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),\s*(\d{4})$/);
+  if (!match) return null;
+  const month = MONTHS.indexOf(match[1].toLowerCase()) + 1;
+  return month === 0 ? null : formatDate(Number(match[3]), month, Number(match[2]));
+}
+
+// posDateTime to { date, time }, reading the wall-clock digits as written. The list sends
+// "2026-11-20T18:57:00.000Z" and the detail "2026-11-20T18:57:00" (no ms, no Z), so both forms
+// are accepted. No time zone conversion is done: the server wants store-local values.
+export function parsePosDateTime(value) {
+  if (typeof value !== 'string') return { date: null, time: null };
+  const match = value.trim().match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?Z?$/);
+  if (!match) return { date: null, time: null };
+  return { date: normalizeDate(match[1]), time: normalizeTime(match[2]) };
+}
+
+// The purchase date and time, which the server wants store-local. Both responses carry the
+// display strings the purchases page shows (dateString "Nov 9, 2026", timeString "06:57 PM"),
+// store local by definition, so they are read first when both parse. posDateTime is the
+// fallback: its form varies (the list's ends in Z, the detail's has no zone), and the masked
+// capture could not show whether the Z one is really UTC, so it is not trusted over the display
+// strings. When it is used, its digits are read as written.
+function readDateTime(raw) {
+  const pos = parsePosDateTime(pick(raw, 'posDateTime'));
+  const shown = {
+    date: normalizeDisplayDate(pick(raw, 'dateString')),
+    time: normalizeTime(pick(raw, 'timeString')),
+  };
+  if (shown.date !== null && shown.time !== null) return shown;
+  return { date: pos.date ?? shown.date, time: pos.time ?? shown.time };
 }
 
 // Keeps the list within the server's limit by adding up repeated types, which is lossless for
@@ -131,100 +165,109 @@ function capDiscounts(entries) {
   return [...byType].map(([type, amount_cents]) => ({ type, amount_cents })).slice(0, MAX_DISCOUNTS);
 }
 
-// Safeway's discount string: "Savings:0.58|Sale Savings:0.99" (types repeat; empty is fine).
-// Pieces that are not "Type:amount" are skipped.
-export function parseDiscountTypes(value) {
-  if (value === undefined || value === null) return [];
+// A line's discounts: [{code, amount, category}], with category "Savings" or "Sale Savings",
+// the same type names the CSV export's "Savings:0.58|Sale Savings:0.99" uses. The category is
+// the server's discount type; the numeric code is not kept. Entries without a category or a
+// usable amount are skipped.
+export function parseDiscounts(value) {
+  if (!Array.isArray(value)) return [];
   const entries = [];
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const type = cleanText(pick(item, 'type', 'name'), 64);
-      const cents = parseCents(pick(item, 'amount', 'value'));
-      if (type !== null && cents !== null) entries.push({ type, amount_cents: cents });
-    }
-    return capDiscounts(entries);
-  }
-  for (const piece of String(value).split('|')) {
-    const index = piece.lastIndexOf(':');
-    if (index <= 0) continue;
-    const type = cleanText(piece.slice(0, index), 64);
-    const cents = parseCents(piece.slice(index + 1));
+  for (const item of value) {
+    const type = cleanText(pick(item, 'category'), 64);
+    const cents = parseCents(pick(item, 'amount'));
     if (type !== null && cents !== null) entries.push({ type, amount_cents: cents });
   }
   return capDiscounts(entries);
 }
 
-// "Calculated:5.00", "5.00", or a number to cents. Empty is null.
-export function parseBasketDiscount(value) {
-  if (typeof value === 'string') {
-    const index = value.lastIndexOf(':');
-    return parseCents(index >= 0 ? value.slice(index + 1) : value);
+// basketDiscounts: [{name, amount, typeCode, category}], summed to cents. An empty or missing
+// list is null, as the CSV import treats an empty basket_discounts column.
+export function parseBasketDiscounts(value) {
+  if (!Array.isArray(value)) return null;
+  let total = null;
+  for (const item of value) {
+    const cents = parseCents(pick(item, 'amount'));
+    if (cents !== null) total = (total ?? 0) + cents;
   }
-  return parseCents(value);
+  return total !== null && Math.abs(total) <= MAX_CENTS ? total : null;
 }
 
 const LINE_PRICE_FIELDS = [
-  ['regular_price_cents', ['regular_price', 'regularPrice']],
-  ['discount_cents', ['discount', 'discountAmount']],
-  ['reduced_price_cents', ['reduced_price', 'reducedPrice']],
-  ['regular_total_cents', ['regular_total', 'regularTotal']],
-  ['discount_total_cents', ['discount_total', 'discountTotal']],
-  ['reduced_total_cents', ['reduced_total', 'reducedTotal']],
+  ['regular_price_cents', 'regularPrice'],
+  ['discount_cents', 'discount'],
+  ['reduced_price_cents', 'reducedPrice'],
+  ['regular_total_cents', 'regularPriceTotal'],
+  ['discount_total_cents', 'discountTotal'],
+  ['reduced_total_cents', 'reducedPriceTotal'],
 ];
 
+export const UNNAMED_ITEM = 'Item name not found';
+
+// One entry of the detail's items[]. `id` is the UPC or PLU (there is no "upc" key); `bpn` is
+// optional (13 of 19 lines had it); `quantity` is a whole number, or the weight for a weight
+// item; money is numeric strings.
 export function normalizeLineItem(raw, index) {
   const label = `line ${index + 1}`;
-  const upc = cleanId(pick(raw, 'upc', 'upcCode', 'itemCode'));
-  if (upc === null) throw new NormalizeError(`${label}: missing or invalid upc`);
-  const quantity = parseQuantity(pick(raw, 'quantity', 'qty', 'weight'));
+  const upc = cleanId(pick(raw, 'id'));
+  if (upc === null) throw new NormalizeError(`${label}: missing or invalid id (UPC)`);
+  const quantity = parseQuantity(pick(raw, 'quantity'));
   if (quantity === null) throw new NormalizeError(`${label}: missing or invalid quantity`);
   const item = {
     upc,
-    name: cleanText(pick(raw, 'name', 'itemName', 'description'), 200) || 'Item name not found',
+    // The site itself sends the literal "Item name not found" for some lines; it is kept as is.
+    name: cleanText(pick(raw, 'name'), 200) || UNNAMED_ITEM,
     quantity,
-    weight_item: parseBool(pick(raw, 'weight_item', 'weightItem', 'isWeightItem')),
+    weight_item: parseBool(pick(raw, 'weightItem')),
   };
-  const bpn = cleanId(pick(raw, 'bpn', 'baseProductNumber'));
+  const bpn = cleanId(pick(raw, 'bpn'));
   if (bpn !== null) item.bpn = bpn;
-  const department = cleanText(pick(raw, 'department', 'departmentName'), 100);
+  const department = cleanText(pick(raw, 'department'), 100);
   if (department !== null) item.department = department;
-  for (const [field, names] of LINE_PRICE_FIELDS) {
-    const cents = parseCents(pick(raw, ...names));
+  for (const [field, name] of LINE_PRICE_FIELDS) {
+    const cents = parseCents(pick(raw, name));
     if (cents !== null) item[field] = cents;
   }
-  const discounts = parseDiscountTypes(pick(raw, 'discount_types', 'discountTypes', 'discounts'));
+  const discounts = parseDiscounts(pick(raw, 'discounts'));
   if (discounts.length > 0) item.discounts = discounts;
   return item;
 }
 
 const RECEIPT_TOTAL_FIELDS = [
-  ['regular_total_cents', ['regular_total', 'regularTotal']],
-  ['discount_total_cents', ['discount_total', 'discountTotal']],
-  ['final_total_cents', ['final_total', 'finalTotal']],
-  ['tax_cents', ['tax', 'taxAmount']],
+  ['regular_total_cents', 'regularPriceTotal'],
+  ['discount_total_cents', 'discountTotal'],
+  ['final_total_cents', 'finalTotal'],
 ];
 
+// Tax comes from tax.amount. The detail also has a top-level `taxAmount`, an integer, but the
+// masked capture cannot tell whether it is cents or whole dollars (every other money field is a
+// decimal string in dollars, and tax.amount sits beside taxableAmount and percent in the same
+// form), so it is not read. If tax.amount is missing, tax is left out rather than guessed.
+function readTax(raw) {
+  const tax = raw && typeof raw.tax === 'object' && raw.tax !== null ? raw.tax : null;
+  return tax ? parseCents(pick(tax, 'amount')) : null;
+}
+
 // The header fields present in a raw receipt or list entry, normalized. Missing or unusable
-// fields are left out.
+// fields are left out. The list entry has _id, posDateTime, dateString, timeString,
+// itemCount, and finalTotal; the detail adds storeId and the other totals.
 function readHeaderFields(raw) {
   const header = {};
-  const receipt_id = cleanId(pick(raw, 'receipt_id', 'receiptId', 'transactionId', 'id'));
+  const receipt_id = cleanId(pick(raw, '_id'));
   if (receipt_id !== null) header.receipt_id = receipt_id;
-  const purchase_date = normalizeDate(
-    pick(raw, 'purchase_date', 'purchaseDate', 'date', 'transactionDate'),
-  );
-  if (purchase_date !== null) header.purchase_date = purchase_date;
-  const purchase_time = normalizeTime(pick(raw, 'purchase_time', 'purchaseTime', 'transactionTime', 'time'));
-  if (purchase_time !== null) header.purchase_time = purchase_time;
-  const store_id = cleanId(pick(raw, 'store_id', 'storeId'));
+  const { date, time } = readDateTime(raw);
+  if (date !== null) header.purchase_date = date;
+  if (time !== null) header.purchase_time = time;
+  const store_id = cleanId(pick(raw, 'storeId'));
   if (store_id !== null) header.store_id = store_id;
-  const item_count = parseCount(pick(raw, 'item_count', 'itemCount'));
+  const item_count = parseCount(pick(raw, 'itemCount'));
   if (item_count !== null) header.item_count = item_count;
-  for (const [field, names] of RECEIPT_TOTAL_FIELDS) {
-    const cents = parseCents(pick(raw, ...names));
+  for (const [field, name] of RECEIPT_TOTAL_FIELDS) {
+    const cents = parseCents(pick(raw, name));
     if (cents !== null) header[field] = cents;
   }
-  const basket = parseBasketDiscount(pick(raw, 'basket_discounts', 'basketDiscounts'));
+  const tax = readTax(raw);
+  if (tax !== null) header.tax_cents = tax;
+  const basket = parseBasketDiscounts(pick(raw, 'basketDiscounts'));
   if (basket !== null) header.basket_discount_cents = basket;
   return header;
 }
@@ -243,8 +286,9 @@ export function normalizeReceiptHeader(raw) {
   return requireIdAndDate(readHeaderFields(raw));
 }
 
-// A full receipt in the shape POST /api/v1/receipts takes. `header` is the normalized list
-// entry for the same receipt, if any: fields the detail response lacks come from it.
+// A full receipt in the shape POST /api/v1/receipts takes. `raw` is one receipt object (the
+// entry inside the detail response). `header` is the normalized list entry for the same
+// receipt, if any: fields the detail lacks (its _id, if absent) come from it.
 export function normalizeReceipt(raw, header = {}) {
   const own = readHeaderFields(raw);
   if (header.receipt_id && own.receipt_id && own.receipt_id !== header.receipt_id) {
@@ -252,7 +296,7 @@ export function normalizeReceipt(raw, header = {}) {
   }
   const merged = requireIdAndDate({ ...header, ...own });
   const id = merged.receipt_id;
-  const rawItems = pick(raw, 'line_items', 'lineItems', 'items');
+  const rawItems = pick(raw, 'items');
   if (!Array.isArray(rawItems)) {
     throw new NormalizeError(`receipt ${id}: no line items in the response`);
   }
@@ -265,6 +309,16 @@ export function normalizeReceipt(raw, header = {}) {
     if (err instanceof NormalizeError) throw new NormalizeError(`receipt ${id}: ${err.message}`);
     throw err;
   }
+}
+
+// The detail response is {"receipts": [one receipt]}. Anything else is refused.
+export function normalizeReceiptDetail(json, header = {}) {
+  const list = json && typeof json === 'object' ? json.receipts : undefined;
+  if (!Array.isArray(list) || list.length !== 1 || !list[0] || typeof list[0] !== 'object') {
+    const label = header.receipt_id ? `receipt ${header.receipt_id}: ` : '';
+    throw new NormalizeError(`${label}unrecognized receipt detail response`);
+  }
+  return normalizeReceipt(list[0], header);
 }
 
 // ---- Offers (docs/safeway-api.md "Offer list") -------------------------------------------
@@ -386,12 +440,22 @@ export function normalizeOfferList(json) {
 
 // ---- Clip responses (docs/safeway-api.md "Clip") -----------------------------------------
 
-// UNVERIFIED: the capture saw only a successful clip. How Safeway reports an offer that is
-// already clipped is a guess: any message saying "already" clipped or added.
+// An offer that is already clipped (captured 2026-12-02 by resending a clip): HTTP 200, each item
+// with status 0, errorCd and faultCode.code "EMJOC4007E", and errorMsg and faultCode.description
+// "Duplicate, item already clipped". The code is the signal; the wording is a fallback in case
+// the code changes or an HTTP error carries only a message.
+export const ALREADY_CLIPPED_CODE = 'EMJOC4007E';
 const ALREADY_CLIPPED = /already\s+(?:been\s+)?(?:clipped|added|loaded)/i;
 
 export function isAlreadyClippedMessage(text) {
   return typeof text === 'string' && ALREADY_CLIPPED.test(text);
+}
+
+function isAlreadyClippedItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  const fault = item.faultCode && typeof item.faultCode === 'object' ? item.faultCode : null;
+  if (item.errorCd === ALREADY_CLIPPED_CODE || (fault && fault.code === ALREADY_CLIPPED_CODE)) return true;
+  return isAlreadyClippedMessage(itemMessage(item));
 }
 
 // A short message for logs and the run record. Long digit runs (account numbers, if a message
@@ -402,7 +466,9 @@ export function safeMessage(value, max = 200) {
 }
 
 function itemMessage(item) {
-  const text = pick(item, 'errorMsg', 'errorMessage', 'message', 'errorDesc', 'errorCode');
+  const fault = item && item.faultCode && typeof item.faultCode === 'object' ? item.faultCode : null;
+  const text = pick(item, 'errorMsg', 'errorMessage', 'message', 'errorDesc') ?? pick(fault, 'description')
+    ?? pick(item, 'errorCd', 'errorCode');
   return typeof text === 'object' ? null : safeMessage(text);
 }
 
@@ -414,8 +480,14 @@ export function parseClipResponse(json, offerId) {
   const good = (item) => item && Number(item.status) === 1;
   const clipItem = items.find((item) => item && item.clipType === 'C' && String(item.itemId) === offerId);
   if (clipItem && items.every(good)) return { ok: true };
-  const messages = items.filter((item) => !good(item)).map(itemMessage).filter(Boolean);
-  if (messages.some(isAlreadyClippedMessage)) return { ok: true, alreadyClipped: true };
+  const failed = items.filter((item) => !good(item));
+  const messages = failed.map(itemMessage).filter(Boolean);
+  // Already clipped, by the code or else the wording. The clip ("C") item decides when there is
+  // one (the "L" list item repeats it, and a list failure alone does not undo a clip); without
+  // one, any failed item saying so counts.
+  if (clipItem ? isAlreadyClippedItem(clipItem) : failed.some(isAlreadyClippedItem)) {
+    return { ok: true, alreadyClipped: true };
+  }
   if (!clipItem) return { ok: false, error: 'the clip response did not name this offer' };
   const statuses = items.map((item) => `${item && item.clipType}=${item && item.status}`).join(', ');
   return { ok: false, error: messages.length > 0 ? messages.join('; ') : `clip refused (${safeMessage(statuses)})` };

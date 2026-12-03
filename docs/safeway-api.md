@@ -16,9 +16,19 @@ replaced with a placeholder. Never commit real values.
   in local storage, and the script lives at an obfuscated path on www.safeway.com. Calls made
   from inside a real page inherit whatever it sets. Calls made from outside the page do not.
 - **Access token.** The offer and clip calls send the same access token twice, in the
-  `SWY_SSO_TOKEN` and `X-swyConsumerDirectoryPro` headers (about 1,465 characters, a JWT). The
-  page's JavaScript reads it from a cookie of the same name, so the extension can read it with
-  `chrome.cookies` or from the page.
+  `SWY_SSO_TOKEN` and `X-swyConsumerDirectoryPro` headers (about 1,465 characters, a JWT with a
+  numeric `exp` claim). The receipt calls send it in the body as `token`.
+- **Where the page keeps the token** (second capture, 2026-12-02, on both the purchases page
+  and the coupons page). It is **not** in `document.cookie`: no `SWY_SSO_TOKEN` cookie is
+  readable there (it is HttpOnly or absent). The readable `SWY_` cookies
+  (`SWY_SYND_USER_INFO`, `SWY_SHARED_PII_SESSION_INFO`, `SWY_SHARED_SESSION_INFO`) hold no JWT.
+  The token is a JavaScript global, reachable only from the page's main world:
+  - `window.AB.userInfo.SWY_SHOP_TOKEN`
+  - the same value at `window.userInfoServiceRefAL.service._userSession.SWY_SHOP_TOKEN`
+
+  The extension reads it there, in that order, and falls back to a `SWY_SSO_TOKEN` cookie in
+  case one is ever readable. It reads `exp` from the JWT to tell an expired token. The token is
+  used inside the page and never returned to the extension.
 - **Fixed per-site headers on offer and clip calls:**
   - `X-SWY_VERSION: 1.0`
   - `X-SWY_BANNER: safeway`
@@ -36,8 +46,13 @@ replaced with a placeholder. Never commit real values.
 - **Local storage holds useful copies:**
   - `abJ4uCoupons`: the page's cached offer gallery, with `storeId`, `updatedTime`, `objCoupons`
     (offers keyed by offer ID), and `arrClippedCoupons`.
+    It was present on the coupons page and **absent** on the purchases page
+    (`/order-account/orders`), so the store comes from the coupons page.
   - Session storage has Adobe data elements for the club card number, household ID, and
-    customer ID. Don't read or forward these unless a call needs them.
+    customer ID. Don't read or forward these unless a call needs them. The club card number is
+    under the key `com.adobe.reactor.dataElements.user: clubCardNumber`. The receipt calls need it.
+- **Coupons page path.** `/foru/coupons-deals.html` now redirects to `/loyalty/coupons-deals`.
+  The extension opens the new path.
 
 ## Offer list
 
@@ -113,17 +128,123 @@ Response (HTTP 200):
 
 Success means every item has `status` equal to 1. One real clip was made during capture.
 
+**Already clipped** (captured 2026-12-02 by resending the clip request for an offer that had just
+been clipped). Still HTTP 200, but each item has `status` 0 and carries an error code and
+message:
+
+```json
+{"items":[
+  {"clipType":"C","itemId":"<offerId>","itemType":"PD","status":0,"clipId":"<n>",
+   "faultCode":{"code":"EMJOC4007E","description":"Duplicate, item already clipped"},
+   "checked":false,"errorMsg":"Duplicate, item already clipped","errorCd":"EMJOC4007E"},
+  {"clipType":"L", ... the same ...}
+]}
+```
+
+The extension counts an offer as already clipped (a success) when the `C` item's `errorCd` or
+`faultCode.code` is `EMJOC4007E`. As a fallback, in case the code changes, it also accepts a
+message saying "already clipped", "already been clipped", "already added", or "already loaded"
+(any case). Any other `status` 0 is a clip failure.
+
 ## Receipts
 
-From the earlier history capture:
+Captured 2026-12-02 from the purchases page (`/order-account/orders`), read only. Every example
+value below is made up; the capture kept masked formats only (`9` a digit, `a` a letter).
 
-- `POST /order-account/api/instore`, body
-  `{"params":{"clubcard":"<loyalty #>","client-section":"purchase"},"token":"<token>"}`, lists
-  receipts.
-- The same endpoint with body
-  `{"params":{"clubcard":"<loyalty #>","id":"<receipt_id>"},"token":"<token>","banner":"safeway"}`
-  returns one receipt.
-- About 12 months of history is available. Trying other paging or date parameters was refused.
+Both calls are `POST /order-account/api/instore` with no special headers (the page's own `fetch`
+sends none), the page's cookies, and a JSON body:
+
+- **List:** `{"params":{"clubcard":"<loyalty #>","client-section":"purchase"},"token":"<token>","banner":"safeway"}`.
+  The page sends `banner` on the list call too.
+- **Detail:** `{"params":{"clubcard":"<loyalty #>","id":"<_id>"},"token":"<token>","banner":"safeway"}`.
+- `token` is the `SWY_SHOP_TOKEN` (see "Session and auth"). An **empty** `token` is refused with
+  HTTP 422 `INVALID_REQUEST` ("Request is not well formed ... violates schema"). With the token
+  it is 200.
+- About 12 months of history is available. Trying other paging or
+  date parameters was refused.
+
+### List response
+
+`{"receipts": [ ... ]}`. Every entry had every one of these fields.
+
+| Field | Type | Example (made up) | Notes |
+|---|---|---|---|
+| `_id` | string, 24 hex | `aaaa00000000000000000101` | **The receipt ID.** The purchases page links to `/order-account/orders/instore/<_id>`, the detail call takes it as `params.id`, and the CSV export's `receipt_id` has the same 24-hex form. |
+| `barCode` | string, 23 digits | `00000000000000000000101` | Not used. |
+| `posDateTime` | string | `2026-11-20T18:57:00.000Z` | ISO with milliseconds and `Z` in the list. Whether the `Z` is true UTC is not confirmed. |
+| `dateString` | string | `Nov 20, 2026` | Display date. |
+| `timeString` | string | `06:57 PM` | Display time. |
+| `banner` | string | `safeway` | |
+| `firstThreeBpn` | array of strings | `["100000001"]` | Not used. |
+| `itemCount` | integer | `3` | |
+| `finalTotal` | string, dollars | `11.48` | |
+| `source`, `storeName` | string | `Example Store 9999` | Not used. No `storeId` in the list. |
+| `includesFuel`, `includesReturn` | boolean | `false` | Not used. |
+| `paymentType` | string | `aaaaaa/aaaaa` | Not used. |
+
+### Detail response
+
+`{"receipts": [ one receipt ]}`. The capture did not list `_id` among the detail's fields, so
+the receipt ID comes from the list (the extension still checks it when present).
+
+| Field | Type | Example (made up) | Notes |
+|---|---|---|---|
+| `posDateTime` | string | `2026-11-20T18:57:00` | **No** milliseconds and **no** `Z` here, unlike the list. |
+| `dateString`, `timeString` | string | `Nov 20, 2026`, `06:57 PM` | As in the list. |
+| `storeId` | string | `9999` | |
+| `storeName`, `banner` | string | | Not used. |
+| `address` | object | `{line1, line2, city, state, zipcode, country}` | The store's address. Never forwarded. |
+| `phone` | string | | The store's phone. Never forwarded. |
+| `workStationId`, `operatorId` | string | | Not used. |
+| `transactionCount` | integer | | Not used. |
+| `transactionId` | string, 27 digits | | **Not** the receipt ID. Not used. |
+| `regularPriceTotal`, `discountTotal`, `reducedPriceTotal`, `returnsTotal`, `finalTotal` | string, dollars | `13.48` | `returnsTotal` and `reducedPriceTotal` are not used. |
+| `tax` | object | `{"taxableAmount":"4.50","amount":"0.42","percent":"9.25"}` | `tax.amount` is the tax. |
+| `taxAmount` | integer | | Not used: the masked capture cannot tell cents from whole dollars. |
+| `loyalty` | object | `{id, discountTotal, pointsAwarded, programId, accountId}` | Account data. Never forwarded. |
+| `clubcard`, `hhid` | string | | Club Card number and household ID. Never forwarded. |
+| `tenders`, `paymentType`, `last4CardNumber` | array, string, string | | Payment data. Never forwarded. |
+| `basketDiscounts` | array | `[{"name":"Example Basket Offer","amount":"0.50","typeCode":"99","category":"Calculated"}]` | Often empty. Summed into `basket_discount_cents`. |
+| `discountTotals` | array | `[{"category":"Savings","amount":"0.75"}]` | Not used. |
+| `itemCount` | integer | `3` | |
+| `barCode`, `firstThreeBpn`, `includesFuel`, `includesReturn`, `emailingEnabled`, `savedAt`, and support text fields | | | Not used. |
+| `items` | array | | The line items, below. |
+
+Each entry of `items` (a 19-line receipt was checked):
+
+| Field | Type | Example (made up) | Notes |
+|---|---|---|---|
+| `lineItemType` | string | `Sale` | Not used. |
+| `id` | string | `00000001001`, `4999` | **The UPC or PLU.** Lengths 4, 5, 10, and 11 were seen. There is no `upc` key. |
+| `bpn` | string | `100000001` | **Optional**: on 13 of 19 lines. |
+| `name` | string | `Example Diet Cola 12 Pack` | The site sends the literal `Item name not found` for some lines. |
+| `department` | string | `Beverages` | |
+| `quantity` | number | `1`, `1.45` | An integer, or a decimal weight for a weight item. |
+| `weightItem` | boolean | `true` | |
+| `isFuel` | boolean | `false` | Not used. |
+| `regularPrice`, `discount`, `reducedPrice` | string, dollars | `8.99`, `2.00`, `6.99` | Per unit. |
+| `regularPriceTotal`, `discountTotal`, `reducedPriceTotal` | string, dollars | `8.99`, `2.00`, `6.99` | For the line. |
+| `discounts` | array, 0 to 2 entries | `[{"code":"9001","amount":"0.75","category":"Savings"}]` | `code` a numeric string, `amount` dollars, `category` `Savings` or `Sale Savings` (the same names as the CSV export's `discount_types`). |
+| `discountTotals` | array | `[{"category":"Savings","amount":"0.75"}]` | Not used. |
+
+### How the extension maps it
+
+`extension/vendors/safeway-normalize.js` builds the `POST /api/v1/receipts` payload
+([`api.md`](api.md) "Ingest") from named fields only, so nothing else in the response reaches the
+server:
+
+| Server field | From |
+|---|---|
+| `receipt_id` | `_id` |
+| `purchase_date`, `purchase_time` | `dateString` and `timeString` when both parse (the store-local display values), else the digits of `posDateTime` as written |
+| `store_id` | `storeId` (detail only) |
+| `item_count` | `itemCount` |
+| `regular_total_cents`, `discount_total_cents`, `final_total_cents` | `regularPriceTotal`, `discountTotal`, `finalTotal` |
+| `tax_cents` | `tax.amount` |
+| `basket_discount_cents` | the sum of `basketDiscounts[].amount`; left out when the list is empty |
+| line `upc`, `bpn`, `name`, `department`, `quantity`, `weight_item` | `id`, `bpn`, `name`, `department`, `quantity`, `weightItem` |
+| line prices | `regularPrice`, `discount`, `reducedPrice`, `regularPriceTotal`, `discountTotal`, `reducedPriceTotal` |
+| line `discounts[]` | `{type: category, amount_cents: amount}` per `discounts[]` entry |
 
 ## Product search and prices: not working yet
 

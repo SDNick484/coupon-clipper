@@ -6,15 +6,15 @@ import { batchReceipts, receiptsStep, sessionStep } from '../lib/steps.js';
 import { fakeServer, makeDeps, stubAdapter } from './helpers.js';
 
 test('only unknown receipt IDs are fetched and pushed', async () => {
-  const server = fakeServer({ known: ['900000000101', '900000000103'] });
+  const server = fakeServer({ known: ['aaaa00000000000000000101', 'aaaa00000000000000000103'] });
   const { deps, adapter } = makeDeps({ server });
   const result = await performRun(deps);
   assert.equal(result.status, 'ok');
   assert.deepEqual(
     adapter.calls.filter((c) => c.startsWith('getReceipt')),
-    ['getReceipt:900000000102'],
+    ['getReceipt:aaaa00000000000000000102'],
   );
-  assert.deepEqual(server.receiptsPosted.map((r) => r.receipt_id), ['900000000102']);
+  assert.deepEqual(server.receiptsPosted.map((r) => r.receipt_id), ['aaaa00000000000000000102']);
   assert.equal(result.record.receipts_new, 1);
 });
 
@@ -136,7 +136,7 @@ test('the queue is sent, clip events before the run record that covers them, on 
     'clip_event', 'clip_event', 'clip_event', 'clip_event', 'run',
   ]);
 
-  const up = fakeServer({ known: ['900000000101', '900000000102', '900000000103'] });
+  const up = fakeServer({ known: ['aaaa00000000000000000101', 'aaaa00000000000000000102', 'aaaa00000000000000000103'] });
   const { deps } = makeDeps({ server: up, area: shared.area, adapter: stubAdapter({ offers: [] }) });
   await performRun(deps);
   assert.deepEqual(up.calls.map((c) => c.name), [
@@ -156,7 +156,7 @@ test('a queued item the server refuses outright is dropped and noted, not retrie
   const shared = makeDeps({ server: down });
   await performRun(shared.deps);
 
-  const up = fakeServer({ known: ['900000000101', '900000000102', '900000000103'] });
+  const up = fakeServer({ known: ['aaaa00000000000000000101', 'aaaa00000000000000000102', 'aaaa00000000000000000103'] });
   let refused = false;
   up.refuse = (name) => {
     if (name === 'postRun' && !refused) {
@@ -172,7 +172,7 @@ test('a queued item the server refuses outright is dropped and noted, not retrie
 });
 
 test('clip events emitted while the server is up go straight to it', async () => {
-  const server = fakeServer({ known: ['900000000101', '900000000102', '900000000103'] });
+  const server = fakeServer({ known: ['aaaa00000000000000000101', 'aaaa00000000000000000102', 'aaaa00000000000000000103'] });
   const events = [{ offer_id: '1', clipped_at: '2026-12-02T18:01:00Z', result: 'ok' }];
   const { deps } = makeDeps({
     server,
@@ -204,7 +204,7 @@ test('the offline queue cap holds through a run, and the drop count is kept for 
 });
 
 test('when every receipt fails, the run is failed and nothing is pushed', async () => {
-  const ids = ['900000000101', '900000000102', '900000000103'];
+  const ids = ['aaaa00000000000000000101', 'aaaa00000000000000000102', 'aaaa00000000000000000103'];
   const server = fakeServer();
   const adapter = stubAdapter({ failFor: ids });
   const { deps } = makeDeps({ server, adapter });
@@ -216,15 +216,12 @@ test('when every receipt fails, the run is failed and nothing is pushed', async 
 });
 
 test('the receipt stop rule ends the step after five failures in a row', async () => {
-  const many = Array.from({ length: 8 }, (_, i) => String(900000001000 + i));
-  const list = many.map((id) => ({
-    transactionId: id,
-    transactionDate: '2026-11-20',
-  }));
+  const many = Array.from({ length: 8 }, (_, i) => `aaaa0000000000000000100${i}`);
+  const list = many.map((id) => ({ _id: id, posDateTime: '2026-11-20T18:57:00.000Z' }));
   const adapter = {
     calls: [],
     checkSession: async () => ({ signedIn: true }),
-    listReceipts: async () => list.map((raw) => ({ receipt_id: raw.transactionId, purchase_date: '2026-11-20' })),
+    listReceipts: async () => list.map((raw) => ({ receipt_id: raw._id, purchase_date: '2026-11-20' })),
     getReceipt: async (id) => {
       adapter.calls.push(id);
       throw new Error('HTTP 429');
@@ -265,13 +262,13 @@ test('a batch the server refuses is retried one receipt at a time so one bad rec
   server.refuse = (name, args) => {
     if (name !== 'postReceipts') return undefined;
     const receipts = args[1];
-    return receipts.some((r) => r.receipt_id === '900000000102') ? new ServerHttpError(400, 'HTTP 400') : undefined;
+    return receipts.some((r) => r.receipt_id === 'aaaa00000000000000000102') ? new ServerHttpError(400, 'HTTP 400') : undefined;
   };
   const { deps } = makeDeps({ server });
   const result = await performRun(deps);
-  assert.deepEqual(server.receiptsPosted.map((r) => r.receipt_id), ['900000000101', '900000000103']);
+  assert.deepEqual(server.receiptsPosted.map((r) => r.receipt_id), ['aaaa00000000000000000101', 'aaaa00000000000000000103']);
   assert.equal(result.status, 'failed');
-  assert.match(result.record.errors[0].message, /900000000102/);
+  assert.match(result.record.errors[0].message, /aaaa00000000000000000102/);
 });
 
 test('a step that throws is recorded and does not stop later steps', async () => {

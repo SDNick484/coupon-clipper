@@ -1,7 +1,52 @@
 {
   "receipts": [
-    {"transactionId": "900000000101", "transactionDate": "2026-11-20", "transactionTime": "06:57 PM", "storeId": "9999", "itemCount": 2, "regularTotal": "14.98", "discountTotal": "2.00", "finalTotal": "12.98", "tax": "0", "basketDiscounts": ""},
-    {"transactionId": "900000000102", "transactionDate": "2026-11-27", "transactionTime": "10:05 AM", "storeId": "9999", "itemCount": 1, "regularTotal": "4.50", "discountTotal": "0.00", "finalTotal": "4.50", "tax": "0.6", "basketDiscounts": "Calculated:0.50"},
-    {"transactionId": "900000000103", "transactionDate": "2026-12-01", "transactionTime": "12:05 AM", "storeId": "9999", "itemCount": 1, "regularTotal": "3.00", "discountTotal": "0.00", "finalTotal": "3.00", "tax": "0"}
+    {
+      "_id": "aaaa00000000000000000101",
+      "barCode": "00000000000000000000101",
+      "posDateTime": "2026-11-20T18:57:00.000Z",
+      "dateString": "Nov 20, 2026",
+      "timeString": "06:57 PM",
+      "banner": "safeway",
+      "firstThreeBpn": ["100000001", "100000003"],
+      "itemCount": 3,
+      "finalTotal": "11.48",
+      "source": "instore",
+      "storeName": "Example Store 9999",
+      "includesFuel": false,
+      "includesReturn": false,
+      "paymentType": "Credit/Debit"
+    },
+    {
+      "_id": "aaaa00000000000000000102",
+      "barCode": "00000000000000000000102",
+      "posDateTime": "2026-11-27T10:05:00.000Z",
+      "dateString": "Nov 27, 2026",
+      "timeString": "10:05 AM",
+      "banner": "safeway",
+      "firstThreeBpn": ["100000004"],
+      "itemCount": 2,
+      "finalTotal": "7.11",
+      "source": "instore",
+      "storeName": "Example Store 9999",
+      "includesFuel": false,
+      "includesReturn": false,
+      "paymentType": "Credit/Debit"
+    },
+    {
+      "_id": "aaaa00000000000000000103",
+      "barCode": "00000000000000000000103",
+      "posDateTime": "2026-12-01T00:05:00.000Z",
+      "dateString": "Dec 1, 2026",
+      "timeString": "12:05 AM",
+      "banner": "safeway",
+      "firstThreeBpn": [],
+      "itemCount": 1,
+      "finalTotal": "3.00",
+      "source": "instore",
+      "storeName": "Example Store 9999",
+      "includesFuel": false,
+      "includesReturn": false,
+      "paymentType": "Credit/Debit"
+    }
   ]
 }
