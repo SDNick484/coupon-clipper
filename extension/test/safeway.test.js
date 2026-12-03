@@ -174,7 +174,7 @@ test('unusable offers are left out of the list and reported as warnings', async 
   assert.deepEqual(adapter.takeWarnings(), ['offer 1000099: missing or invalid offerPgm']);
 });
 
-// A clip reply for a C-only request: one C item. Pass `extra` items to model a site echo.
+// A clip reply's C item. Pass `extra` items to add the L item the site echoes back.
 function clipReply(offerId, program, status = 1, extra = []) {
   return {
     ok: true,
@@ -194,7 +194,7 @@ async function signedInAdapter(reply, options) {
   return made;
 }
 
-test('clip sends one clipType C item for the offer (no L, so no shopping-list add) to the documented URL', async () => {
+test('clip sends clipType C and its L pair for the offer, as the site does, to the documented URL', async () => {
   const { adapter, calls } = await signedInAdapter(() => clipReply('1000003', 'PD'));
   const result = await adapter.clip({ offer_id: '1000003', program: 'PD', status: 'unclipped' });
   assert.deepEqual(result, { ok: true });
@@ -204,12 +204,26 @@ test('clip sends one clipType C item for the offer (no L, so no shopping-list ad
     headers: { 'X-SWY_VERSION': '1.0', 'X-SWY_BANNER': 'safeway', ...SITE },
     tokenHeaders: true,
     body: {
-      items: [{ clipType: 'C', itemId: '1000003', itemType: 'PD' }],
+      items: [
+        { clipType: 'C', itemId: '1000003', itemType: 'PD' },
+        { clipType: 'L', itemId: '1000003', itemType: 'PD' },
+      ],
     },
   });
-  const sent = calls.at(-1).args[0].body.items;
-  assert.equal(sent.length, 1);
-  assert.equal(sent.filter((item) => item.clipType === 'L').length, 0);
+});
+
+test('the captured missing-L-pair refusal is a clip failure with its message', async () => {
+  // Captured 2026-12-02 from a live run that sent the C item alone.
+  const message = 'Invalid clipType=C clip detected, missing clipType=L pair';
+  const { adapter } = await signedInAdapter(() => ({
+    ok: true,
+    status: 200,
+    json: { items: [{ clipType: 'C', itemId: '1000001', itemType: 'MF', status: 0, errorMsg: message }] },
+  }));
+  const result = await adapter.clip({ offer_id: '1000001', program: 'MF', status: 'unclipped' });
+  assert.equal(result.ok, false);
+  assert.equal(result.alreadyClipped, undefined);
+  assert.equal(result.error, message);
 });
 
 test('clip succeeds when the C item has status 1, and a list echo with another status does not decide it', async () => {
