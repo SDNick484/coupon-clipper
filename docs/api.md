@@ -360,7 +360,14 @@ product is one deal with the combined savings. Whole-order and spend-over-time o
 - `savings_cents` is per typical purchase: one item, or the typical weight for items sold by
   the pound. `savings_cents`, `savings_pct`, and `current_price_cents` are null when the offer
   has no dollar value (for example "Earn 10X Points").
-- `product` is null for `brand` and `department` deals, which are about one offer each.
+- `product` is null for `brand` and `department` deals, which are about one offer each, except
+  that offers with identical terms under different ids are merged into one deal listing both in
+  `offers` (only one is counted). Distinct offers that read the same carry a line in `why` that
+  tells them apart.
+- `savings_pct` is never above 1. A brand or department dollar coupon is measured against the
+  larger of the brand's typical item price and the coupon's minimum purchase; when the coupon is
+  worth at least that much, `savings_pct` and `usual_price_cents` are null and the deal is scored
+  on its dollars alone.
 - `clipped` is true when every offer in the deal is clipped.
 - `score` is `100 * value * frequency * tier`: value is the larger of `savings_pct / 0.25` and
   `savings_cents / 300` (capped at 3), frequency is `0.4 + 0.6 * min(1, times_bought / 6)`, and

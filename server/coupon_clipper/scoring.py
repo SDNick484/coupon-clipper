@@ -30,6 +30,16 @@ same product are listed but not added, since whether two coupons stack is not kn
 ranked by value times reach, where reach is ``min(1, median trip / threshold)`` squared:
 an offer the household's typical trip already clears counts fully.
 
+A savings percentage is never above 100%. A brand or department coupon is measured against
+what it applies to: the larger of the brand's typical item price and the coupon's own minimum
+purchase. When the coupon is worth more than that baseline (a $1.00 coupon on a brand whose one
+known item costs $0.92), the coupon plainly applies to pricier items or several units, so the
+percentage is left out and the deal is scored on its dollar value alone.
+
+Brand and department deals are one offer each, except that offers with identical terms (same
+name, description, value, dates, and program) under different ids are merged into one deal, and
+distinct offers whose deals would read the same get a line in their ``why`` that tells them apart.
+
 Every deal and basket offer carries a plain-language ``why`` that Duet can repeat.
 """
 
@@ -38,7 +48,8 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
-from collections.abc import Iterable
+import statistics
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
@@ -311,6 +322,8 @@ def frequency_score(times_bought: int) -> float:
 def score_deal(
     tier: str, times_bought: int, savings_cents: float | None, savings_pct: float | None
 ) -> float:
+    if savings_pct is not None:
+        savings_pct = min(1.0, savings_pct)  # never score more than 100% off
     raw = 100 * value_score(savings_cents, savings_pct)
     return round(raw * frequency_score(times_bought) * TIER_WEIGHT[tier], 1)
 
@@ -489,8 +502,54 @@ def _coupon_cents(value: OfferValue, base: int | None, per_purchase: float = 1) 
     return None
 
 
-def _group_deal(offer: sqlite3.Row, value: OfferValue, match: Match, profile: Profile) -> dict:
+def brand_baseline(profile: Profile, brand: str) -> int | None:
+    """What a coupon on ``brand`` is likely to apply to, in cents per item.
+
+    The larger of what the household usually pays for the brand and the median listed price
+    of the brand's count items (so one cheap item does not set the baseline). Items sold by
+    the pound are left out of the median, since their price is per pound.
+    """
+    group = profile.brands[brand]
+    listed = [
+        max(p.usual_price_cents or 0, p.regular_price_cents or 0)
+        for p in profile.products.values()
+        if p.brand == brand and p.unit == "each" and (p.usual_price_cents or p.regular_price_cents)
+    ]
+    candidates = [group.usual_price_cents or 0, round(statistics.median(listed)) if listed else 0]
+    return max(candidates) or None
+
+
+def _amount_off_baseline(
+    offer: sqlite3.Row, match: Match, brand_prices: Callable[[str], int | None]
+) -> tuple[int | None, str]:
+    """(baseline cents, "typical" or "minimum") a dollar coupon is measured against.
+
+    The offer's own regular price when it carries one, else the larger of the brand's baseline
+    (brand tier only: a department's items are too varied for a median) and the coupon's
+    minimum purchase.
+    """
+    if offer["regular_price_cents"]:
+        return offer["regular_price_cents"], "typical"
+    typical = brand_prices(match.brand) if match.tier == "brand" else None
+    minimum = offer["min_purchase_cents"] or None
+    if minimum and (typical is None or minimum > typical):
+        return minimum, "minimum"
+    return typical, "typical"
+
+
+def _group_deal(
+    offer: sqlite3.Row,
+    value: OfferValue,
+    match: Match,
+    profile: Profile,
+    brand_prices: Callable[[str], int | None] | None = None,
+) -> dict:
     """A brand- or department-tier deal: one offer, no single product."""
+    if brand_prices is None:
+
+        def brand_prices(brand: str) -> int | None:
+            return brand_baseline(profile, brand)
+
     if match.tier == "brand":
         group = profile.brands[match.brand]
         department = _brand_department(profile, match.brand)
@@ -519,15 +578,26 @@ def _group_deal(offer: sqlite3.Row, value: OfferValue, match: Match, profile: Pr
             pct = savings / regular
         detail = f"{money(value.cents)}" + (f", regularly {money(regular)}" if regular else "")
     elif value.kind == "amount_off":
-        usual = regular or (group.usual_price_cents if match.tier == "brand" else None)
+        usual, basis = _amount_off_baseline(offer, match, brand_prices)
         savings = value.cents
-        pct = value.cents / usual if usual else None
         detail = _coupon_phrase(value, "each")
-        if usual:
-            detail += f" ({_pct(pct)} of a typical {money(usual)} item)"
+        if usual and value.cents is not None and value.cents < usual:
+            pct = value.cents / usual
+            if basis == "minimum":
+                detail += f" ({_pct(pct)} of the {money(usual)} minimum purchase)"
+            else:
+                detail += f" ({_pct(pct)} of a typical {money(usual)} item)"
+        elif usual:
+            # Worth at least as much as the baseline, so the baseline is not what the coupon
+            # applies to. Keep the dollars and say so instead of reporting 100% or more.
+            detail += (
+                f", which is more than the {money(usual)} you typically pay, so it probably "
+                "applies to pricier items or several units"
+            )
+            usual = None
     elif value.kind == "percent_off":
-        usual = regular or (group.usual_price_cents if match.tier == "brand" else None)
-        pct = value.fraction
+        usual = regular or (brand_prices(match.brand) if match.tier == "brand" else None)
+        pct = min(1.0, value.fraction or 0)
         savings = round(usual * pct) if usual else None
         detail = _coupon_phrase(value, "each")
         if savings:
@@ -586,6 +656,8 @@ def _deal_dict(
 ) -> dict:
     ends = [o["ends_at"] for o in offers if o["ends_at"]]
     savings_cents = None if savings is None else round(savings)
+    if pct is not None and pct > 1:
+        pct = None  # a baseline that does not fit: never report more than 100%
     return {
         "id": deal_id,
         "tier": tier,
@@ -612,6 +684,89 @@ def _deal_dict(
     }
 
 
+_IDENTITY_FIELDS = (
+    "program",
+    "program_type",
+    "promo_type",
+    "promo_subtype",
+    "name",
+    "brand",
+    "description",
+    "category",
+    "value_text",
+    "regular_price_cents",
+    "min_purchase_cents",
+    "starts_at",
+    "ends_at",
+)
+
+
+def _identity(offer: sqlite3.Row) -> tuple:
+    """Everything about an offer except its id: equal identities are the same coupon twice."""
+    return tuple(offer[f] for f in _IDENTITY_FIELDS)
+
+
+def _merge_into(deal: dict, other: dict) -> None:
+    deal["offers"].extend(other["offers"])
+    deal["clipped"] = deal["clipped"] and other["clipped"]
+    ends = [e for e in (deal["expires"], other["expires"]) if e]
+    deal["expires"] = min(ends, key=_sort_ts) if ends else None
+
+
+def _distinguish(entries: list[tuple[sqlite3.Row, dict]]) -> None:
+    """Add to each deal's why what sets its offer apart from the others that read the same."""
+    labels = {
+        "name": lambda o: f'"{o["name"]}"' if o["name"] else None,
+        "description": lambda o: f'"{o["description"]}"' if o["description"] else None,
+        "program": lambda o: f"{o['program']} program",
+        "ends_at": lambda o: f"ends {o['ends_at'][:10]}" if o["ends_at"] else "no end date",
+        "min_purchase_cents": lambda o: (
+            f"minimum purchase {money(o['min_purchase_cents'])}"
+            if o["min_purchase_cents"]
+            else None
+        ),
+    }
+    differing = [field for field in labels if len({e[0][field] for e in entries}) > 1]
+    for offer, deal in entries:
+        bits = [text for f in differing if (text := labels[f](offer))]
+        if not bits:
+            bits = [f"offer {offer['vendor_offer_id']}"]
+        deal["why"] += f" This is a separate offer from the others like it: {', '.join(bits)}."
+
+
+def dedupe_group_deals(entries: list[tuple[sqlite3.Row, dict]]) -> list[dict]:
+    """Brand and department deals, one per distinct offer.
+
+    Two offers with identical terms under different ids are one deal listing both offers (only
+    one is counted: whether two coupons stack is not known). Distinct offers whose deals read
+    the same keep separate deals, each with a line saying what sets it apart.
+    """
+    readings: dict[tuple, list[tuple[sqlite3.Row, dict]]] = {}
+    for offer, deal in entries:
+        readings.setdefault((deal["tier"], deal["deal_text"], deal["why"]), []).append(
+            (offer, deal)
+        )
+    result = []
+    for group in readings.values():
+        merged: dict[tuple, tuple[sqlite3.Row, dict]] = {}
+        for offer, deal in group:
+            key = _identity(offer)
+            if key in merged:
+                _merge_into(merged[key][1], deal)
+            else:
+                merged[key] = (offer, deal)
+        for _offer, deal in merged.values():
+            if len(deal["offers"]) > 1:
+                deal["why"] += (
+                    f" {len(deal['offers'])} offers with identical terms are listed; only one"
+                    " is counted."
+                )
+        if len(merged) > 1:
+            _distinguish(list(merged.values()))
+        result.extend(deal for _offer, deal in merged.values())
+    return result
+
+
 def _deal_sort_key(deal: dict) -> tuple:
     return (
         -deal["score"],
@@ -635,6 +790,13 @@ def find_deals(
 
     per_product: dict[int, _ProductDeal] = {}
     deals: list[dict] = []
+    group_deals: list[tuple[sqlite3.Row, dict]] = []
+    brand_prices: dict[str, int | None] = {}
+
+    def brand_price(brand: str) -> int | None:
+        if brand not in brand_prices:
+            brand_prices[brand] = brand_baseline(profile, brand)
+        return brand_prices[brand]
 
     def entry(product: ProductProfile) -> _ProductDeal:
         return per_product.setdefault(product.id, _ProductDeal(product))
@@ -663,18 +825,32 @@ def find_deals(
             else:
                 target.coupons.append((offer, value))
         else:
-            deals.append(_group_deal(offer, value, match, profile))
+            group_deals.append((offer, _group_deal(offer, value, match, profile, brand_price)))
+
+    deals.extend(dedupe_group_deals(group_deals))
 
     for item in per_product.values():
         deal = _product_deal(item)
         if deal is not None:
             deals.append(deal)
     deals.sort(key=_deal_sort_key)
-    return deals
+    return _unique_ids(deals)
+
+
+def _unique_ids(deals: list[dict]) -> list[dict]:
+    """Each deal id once, first (best) occurrence kept: a guard so no deal is ever listed twice."""
+    seen: set[str] = set()
+    unique = []
+    for deal in deals:
+        if deal["id"] not in seen:
+            seen.add(deal["id"])
+            unique.append(deal)
+    return unique
 
 
 def top_deals(deals: list[dict]) -> list[dict]:
     """The 2 to 5 deals the trip summary leads with (``deals`` is already ranked)."""
+    deals = _unique_ids(deals)
     strong = [d for d in deals if d["score"] >= TOP_MIN_SCORE][:TOP_MAX]
     if len(strong) < TOP_MIN:
         strong = deals[:TOP_MIN]
