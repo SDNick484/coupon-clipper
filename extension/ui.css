@@ -1,6 +1,9 @@
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; font-size: 14px; }
 body { margin: 0; padding: 12px 16px; min-width: 300px; }
 h1 { font-size: 16px; margin: 0 0 8px; }
+h2 { font-size: 14px; margin: 12px 0 4px; }
+fieldset { margin: 16px 0; border: 1px solid GrayText; border-radius: 4px; }
+legend { font-weight: 600; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
 dt { color: GrayText; }
 dd { margin: 0; }

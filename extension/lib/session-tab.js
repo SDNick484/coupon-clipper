@@ -1,25 +1,35 @@
-// The Safeway session tab (design 5.4).
+// A store's session tab (design 5.4, v2 design 5.2).
 //
-// Safeway's calls only work from a safeway.com page, so a run opens an inactive tab, lets the
-// page refresh its own session from the owner's cookies, and runs the vendor's calls in that
-// page. If the owner already has a safeway.com tab, it is used and left open, but it is first
-// reloaded (or, if it is on another page, sent to the coupons page): a tab loaded before the
-// extension started missed the site-header capture, an old tab can hold a stale page token
-// (window.AB.userInfo.SWY_SHOP_TOKEN, set by the page on load), and the store ID is in local
-// storage only on the coupons page. A tab this module opened is always closed again. It never
-// focuses a tab or a window: tabs are created and updated with active: false and no call here
-// touches window focus.
+// A store's calls only work from one of its own pages, so a run opens an inactive tab on the
+// adapter's sessionUrl, lets the page refresh its own session from the owner's cookies, and
+// runs the vendor's calls in that page. If the owner already has a tab on the adapter's origin,
+// it is used and left open, but it is first reloaded (or, if it is on another page, sent to the
+// session page): a tab loaded before the extension started missed the site-header capture, an
+// old tab can hold a stale page token (Safeway: window.AB.userInfo.SWY_SHOP_TOKEN, set by the
+// page on load), and Safeway's store ID is in local storage only on its coupons page. A tab
+// this module opened is always closed again. It never focuses a tab or a window: tabs are
+// created and updated with active: false and no call here touches window focus.
 //
-// The tab it opens is the coupons page, because that page's own offer call is where the
+// Safeway's session page is the coupons page, because that page's own offer call is where the
 // extension sees the site's fixed request headers (lib/site-headers.js).
 
-import { SAFEWAY_ORIGIN, SAFEWAY_SESSION_URL, SESSION_SETTLE_MS, TAB_LOAD_TIMEOUT_MS } from './constants.js';
+import { SESSION_SETTLE_MS, TAB_LOAD_TIMEOUT_MS } from './constants.js';
+import { SAFEWAY_ORIGIN, SAFEWAY_SESSION_URL } from '../vendors/safeway-site.js';
+
+// "safeway.com" for https://www.safeway.com: how messages name a store's site.
+export function siteName(origin) {
+  try {
+    return new URL(origin).hostname.replace(/^www\./, '');
+  } catch {
+    return String(origin);
+  }
+}
 
 // Resolves when the tab reports status 'complete'. With fresh: true the tab's current status is
 // ignored and only a 'complete' event seen from now on counts, for a tab that is about to
 // reload or navigate (its status still reads 'complete' until the navigation starts). Attach
 // this before starting the navigation. The promise has cancel(), which stops waiting.
-function waitForLoad(chromeApi, tabId, timeoutMs, { fresh = false } = {}) {
+function waitForLoad(chromeApi, tabId, timeoutMs, site, { fresh = false } = {}) {
   let cancel;
   const promise = new Promise((resolve, reject) => {
     const done = (fn, value) => {
@@ -31,7 +41,7 @@ function waitForLoad(chromeApi, tabId, timeoutMs, { fresh = false } = {}) {
       if (id === tabId && info.status === 'complete') done(resolve);
     };
     const timer = setTimeout(
-      () => done(reject, new Error('the safeway.com tab did not finish loading')),
+      () => done(reject, new Error(`the ${site} tab did not finish loading`)),
       timeoutMs,
     );
     cancel = () => done(resolve);
@@ -49,21 +59,21 @@ function waitForLoad(chromeApi, tabId, timeoutMs, { fresh = false } = {}) {
   return promise;
 }
 
-function onCouponsPage(tab) {
+function onSessionPage(tab, sessionUrl) {
   try {
-    return new URL(tab.url || tab.pendingUrl || '').pathname === new URL(SAFEWAY_SESSION_URL).pathname;
+    return new URL(tab.url || tab.pendingUrl || '').pathname === new URL(sessionUrl).pathname;
   } catch {
     return false;
   }
 }
 
-// Reloads a reused tab, or sends it to the coupons page if it is on another page, and waits for
+// Reloads a reused tab, or sends it to the session page if it is on another page, and waits for
 // it to finish loading. Never activates the tab or touches its window.
-async function refreshExistingTab(chromeApi, tab, loadTimeoutMs) {
-  const loaded = waitForLoad(chromeApi, tab.id, loadTimeoutMs, { fresh: true });
+async function refreshExistingTab(chromeApi, tab, { sessionUrl, site, loadTimeoutMs }) {
+  const loaded = waitForLoad(chromeApi, tab.id, loadTimeoutMs, site, { fresh: true });
   try {
-    if (onCouponsPage(tab)) await chromeApi.tabs.reload(tab.id);
-    else await chromeApi.tabs.update(tab.id, { url: SAFEWAY_SESSION_URL, active: false });
+    if (onSessionPage(tab, sessionUrl)) await chromeApi.tabs.reload(tab.id);
+    else await chromeApi.tabs.update(tab.id, { url: sessionUrl, active: false });
   } catch (err) {
     loaded.cancel();
     throw err;
@@ -72,25 +82,29 @@ async function refreshExistingTab(chromeApi, tab, loadTimeoutMs) {
 }
 
 // Calls fn(exec), where exec(func, args) runs func in the tab's page (main world) and returns
-// its result. The tab is closed afterwards if this call opened it.
-export async function withSafewayTab(
+// its result. The tab is closed afterwards if this call opened it. vendor: an adapter (or any
+// object) with `origin` and `sessionUrl`.
+export async function withVendorTab(
   chromeApi,
+  vendor,
   fn,
   { settleMs = SESSION_SETTLE_MS, loadTimeoutMs = TAB_LOAD_TIMEOUT_MS, sleep } = {},
 ) {
+  const { origin, sessionUrl } = vendor;
+  const site = siteName(origin);
   const wait = sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const existing = await chromeApi.tabs.query({ url: `${SAFEWAY_ORIGIN}/*` });
-  // Prefer a tab already on the coupons page, so the owner's other pages are left alone.
+  const existing = await chromeApi.tabs.query({ url: `${origin}/*` });
+  // Prefer a tab already on the session page, so the owner's other pages are left alone.
   const usable = existing.filter((t) => !t.discarded && t.status === 'complete');
-  let tab = usable.find(onCouponsPage) || usable[0] || existing[0];
+  let tab = usable.find((t) => onSessionPage(t, sessionUrl)) || usable[0] || existing[0];
   let opened = false;
   if (!tab) {
-    tab = await chromeApi.tabs.create({ url: SAFEWAY_SESSION_URL, active: false });
+    tab = await chromeApi.tabs.create({ url: sessionUrl, active: false });
     opened = true;
-    await waitForLoad(chromeApi, tab.id, loadTimeoutMs);
+    await waitForLoad(chromeApi, tab.id, loadTimeoutMs, site);
     await wait(settleMs);
   } else {
-    await refreshExistingTab(chromeApi, tab, loadTimeoutMs);
+    await refreshExistingTab(chromeApi, tab, { sessionUrl, site, loadTimeoutMs });
     await wait(settleMs);
   }
   const tabId = tab.id;
@@ -114,4 +128,9 @@ export async function withSafewayTab(
       }
     }
   }
+}
+
+// v1's name: the Safeway session tab.
+export function withSafewayTab(chromeApi, fn, options) {
+  return withVendorTab(chromeApi, { origin: SAFEWAY_ORIGIN, sessionUrl: SAFEWAY_SESSION_URL }, fn, options);
 }

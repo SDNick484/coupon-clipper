@@ -1,5 +1,6 @@
-// The options page (design 5.5). Settings go to chrome.storage.local only. The Access secret is
-// never shown again after saving: leave the field empty to keep the stored one.
+// The options page (design 5.5, v2 design 5.6). Settings go to chrome.storage.local only. The
+// Access secret is never shown again after saving: leave the field empty to keep it. The store
+// switches and account labels are built from the vendor registry (options-view.js).
 
 import { createStore } from '../lib/store.js';
 import {
@@ -8,14 +9,42 @@ import {
   serverOriginPattern,
   validateSettings,
 } from '../lib/settings.js';
+import { VENDORS } from '../vendors/index.js';
+import { LABEL_HINT, ONE_MACHINE_HINT, readVendorFields, vendorErrorTargets, vendorFields } from './options-view.js';
 
 const store = createStore(chrome.storage.local);
 const $ = (id) => document.getElementById(id);
 const FIELDS = ['serverUrl', 'machine', 'accessClientId'];
 
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children);
+  return node;
+}
+
 function say(text, isError) {
   $('status').textContent = text;
   $('status').className = isError ? 'warn' : 'ok';
+}
+
+// One fieldset per store: its switch, the one-machine note, and its account label.
+function renderVendors(settings) {
+  const fieldsets = vendorFields(VENDORS, settings).map((field) =>
+    el('fieldset', {}, [
+      el('legend', { textContent: field.name }),
+      el('label', {}, [
+        el('input', { id: field.ids.enabled, type: 'checkbox', checked: field.enabled }),
+        ` ${field.switchText}`,
+      ]),
+      el('div', { className: 'hint', textContent: ONE_MACHINE_HINT }),
+      el('label', { htmlFor: field.ids.label, textContent: 'Account label (optional)' }),
+      el('input', { id: field.ids.label, type: 'text', value: field.accountLabel, autocomplete: 'off' }),
+      el('div', { className: 'hint', textContent: LABEL_HINT }),
+      el('div', { className: 'field-error', id: field.ids.error }),
+    ]),
+  );
+  $('vendors').replaceChildren(...fieldsets);
 }
 
 async function load() {
@@ -28,6 +57,7 @@ async function load() {
   $('secret-hint').textContent = settings.accessClientSecret
     ? 'A secret is saved. Leave this empty to keep it. Stored in this browser only (chrome.storage.local), never synced.'
     : 'Only needed away from the LAN. Stored in this browser only (chrome.storage.local), never synced.';
+  renderVendors(settings);
 }
 
 $('form').addEventListener('submit', async (event) => {
@@ -40,12 +70,15 @@ $('form').addEventListener('submit', async (event) => {
     accessClientId: $('accessClientId').value,
     accessClientSecret: typedSecret || previous.accessClientSecret,
     enabled: $('enabled').checked,
+    vendors: { ...previous.vendors, ...readVendorFields(VENDORS, $) },
   });
   for (const field of FIELDS) $(`${field}-error`).textContent = '';
+  for (const field of vendorFields(VENDORS, previous)) $(field.ids.error).textContent = '';
   if (!result.ok) {
     for (const [field, message] of Object.entries(result.errors)) {
-      $(`${field}-error`).textContent = message;
+      if (FIELDS.includes(field)) $(`${field}-error`).textContent = message;
     }
+    for (const target of vendorErrorTargets(result.errors)) $(target.id).textContent = target.message;
     say('Not saved. Fix the fields above.', true);
     return;
   }

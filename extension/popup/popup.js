@@ -1,13 +1,16 @@
-// The popup (design 5.5): last good run, signed-in state, counts, last errors, "Run now".
-// Everything is rendered with textContent. Nothing from storage is treated as HTML.
+// The popup (design 5.5, v2 design 5.6): the server and queue, then one row per enabled store
+// with its last good run, signed-in state, counts, last errors, and anything that needs the
+// owner, and "Run now". The content comes from popup-view.js; everything is rendered with
+// textContent. Nothing from storage is treated as HTML.
 
 import { createQueue } from '../lib/queue.js';
-import { createState, progressView } from '../lib/state.js';
-import { createStore } from '../lib/store.js';
 import { loadSettings } from '../lib/settings.js';
+import { createState, stateKeyFor } from '../lib/state.js';
+import { createStore } from '../lib/store.js';
+import { VENDORS } from '../vendors/index.js';
+import { popupView } from './popup-view.js';
 
 const store = createStore(chrome.storage.local);
-const state = createState(store);
 const queue = createQueue(store);
 
 function el(tag, text, className) {
@@ -17,73 +20,44 @@ function el(tag, text, className) {
   return node;
 }
 
-function when(iso) {
-  return iso ? new Date(iso).toLocaleString() : 'never';
-}
-
-function row(facts, label, value, className) {
-  facts.append(el('dt', label), el('dd', value, className));
+function facts(list) {
+  const dl = el('dl', '');
+  for (const f of list) dl.append(el('dt', f.label), el('dd', f.value, f.warn ? 'warn' : undefined));
+  return dl;
 }
 
 async function render() {
-  const [s, settings, queued] = await Promise.all([state.read(), loadSettings(store), queue.size()]);
+  const [settings, queued] = await Promise.all([loadSettings(store), queue.size()]);
+  const states = {};
+  for (const vendor of VENDORS) states[vendor.id] = await createState(store, stateKeyFor(vendor.id)).read();
+  const view = popupView({
+    settings,
+    vendors: VENDORS,
+    states,
+    queued,
+    when: (iso) => new Date(iso).toLocaleString(),
+  });
+
   const banner = document.getElementById('banner');
-  const facts = document.getElementById('facts');
-  const errors = document.getElementById('errors');
-  banner.replaceChildren();
-  facts.replaceChildren();
-  errors.replaceChildren();
+  banner.replaceChildren(...view.banners.map((b) => el('p', b.text, b.warn ? 'warn' : undefined)));
+  document.getElementById('facts').replaceChildren(...facts(view.facts).childNodes);
 
-  const view = progressView(s);
-  if (s.running) {
-    const step = view.lastStep ? `, finished: ${view.lastStep}` : '';
-    banner.append(el('p', `Running since ${when(s.running)}${step}`));
+  const vendors = document.getElementById('vendors');
+  vendors.replaceChildren();
+  for (const row of view.rows) {
+    const section = el('section', '');
+    section.append(el('h2', row.title));
+    for (const note of row.notes) section.append(el('p', note.text, note.warn ? 'warn' : undefined));
+    section.append(facts(row.facts));
+    if (row.errors.items.length > 0) {
+      section.append(el('strong', row.errors.heading));
+      const list = el('ul', '', 'errors');
+      for (const item of row.errors.items) list.append(el('li', item));
+      section.append(list);
+    }
+    vendors.append(section);
   }
-  if (!settings.enabled) banner.append(el('p', 'Automatic runs are off (Options).', 'warn'));
-  if (s.lastOutcome && ['not_configured', 'skipped_lease', 'crashed'].includes(s.lastOutcome.outcome)) {
-    banner.append(el('p', `${when(s.lastOutcome.at)}: ${s.lastOutcome.detail}`, 'warn'));
-  }
-
-  const good = s.lastGoodRunAt ? `${when(s.lastGoodRunAt)} (${s.lastGoodMachine})` : 'never';
-  row(facts, 'Last good run', good);
-  row(
-    facts,
-    'Safeway',
-    s.signedIn === null ? 'unknown' : s.signedIn ? 'signed in' : 'signed out: sign in on safeway.com',
-    s.signedIn === false ? 'warn' : undefined,
-  );
-  const reachable = s.server.reachable;
-  row(
-    facts,
-    'Server',
-    reachable === null ? 'not contacted yet' : reachable ? 'reachable' : 'server unreachable',
-    reachable === false ? 'warn' : undefined,
-  );
-  if (queued > 0 || s.queueDropped > 0) {
-    row(facts, 'Queued', `${queued} waiting${s.queueDropped ? `, ${s.queueDropped} dropped by the cap` : ''}`);
-  }
-  // While a run is going these are its counts so far; the totals only include finished runs.
-  const counts = view.counts;
-  const scope = view.inProgress ? 'so far' : 'this run';
-  row(facts, 'New receipts', counts ? `${counts.receipts_new} (${s.totals.receipts_new} total)` : '0');
-  row(facts, 'Offers seen', counts ? String(counts.offers_seen) : '0');
-  row(
-    facts,
-    'Clipped',
-    counts ? `${counts.offers_clipped} ${scope} (${s.totals.offers_clipped} total)` : '0',
-  );
-  if (counts && counts.clip_failures > 0) {
-    row(facts, 'Clip failures', `${counts.clip_failures} ${scope}`, 'warn');
-  }
-  if (s.lastRun) row(facts, 'Last run', `${s.lastRun.status}, ${when(s.lastRun.endedAt)}`);
-
-  if (view.errors.length > 0) {
-    errors.append(el('strong', view.inProgress ? 'Errors so far' : 'Last errors'));
-    const list = el('ul', '', 'errors');
-    for (const e of view.errors) list.append(el('li', `${e.step}: ${e.message}`));
-    errors.append(list);
-  }
-  document.getElementById('run').disabled = Boolean(s.running);
+  document.getElementById('run').disabled = view.running;
 }
 
 document.getElementById('run').addEventListener('click', async () => {

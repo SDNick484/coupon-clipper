@@ -8,19 +8,19 @@
 //   ctx.addError(step, message)   an error that does not fail the run (clip errors, notes)
 //   ctx.fail(step, message)       an error that marks the run failed
 //   ctx.stop(reason)              ends the run after this step ('signed_out', 'session_error',
-//                                 'challenge')
+//                                 'challenge', 'account_mismatch')
 //   ctx.emitClipEvents(events)    sends clip events, or queues them while the server is down
-//   ctx.adapter, ctx.server       the vendor adapter and the server client
+//   ctx.adapter, ctx.server       the vendor adapter and the server client (for a store with an
+//                                 account fingerprint, a client that sends it)
+//   ctx.site, ctx.vendorName      'safeway.com' and 'Safeway', for messages
+//   ctx.pacing, ctx.clipAllowlist the adapter's (v2 design 5.1)
 //   ctx.sleep, ctx.random         injected, so pacing is testable with a fake clock
 //   ctx.offers                    the normalized offer list, set by the offers step for clip
+//
+// Nothing here knows a store: what differs between stores comes from the adapter.
 
 import {
-  CLIP_ALLOWLIST,
-  CLIP_BATCH_PAUSE_MS,
-  CLIP_BATCH_SIZE,
-  CLIP_PAUSE_MS,
-  CONSECUTIVE_FAILURE_STOP,
-  DETAIL_PAUSE_MS,
+  DEFAULT_PACING,
   MAX_ERROR_MESSAGE,
   MAX_OFFERS_PER_SNAPSHOT,
   MAX_RECEIPTS_PER_REQUEST,
@@ -29,10 +29,20 @@ import {
 } from './constants.js';
 import { pause } from './pacing.js';
 import { ServerHttpError, ServerUnreachableError } from './server-client.js';
-import { SafewayChallengeError } from '../vendors/safeway.js';
+import { findVendor } from '../vendors/index.js';
 
 function describe(err) {
   return err && err.message ? err.message : String(err);
+}
+
+// A bot check, from any adapter: its errors carry `challenge: true` (the adapter's
+// isChallenge decides). A challenge is never answered or retried.
+export function isChallengeError(err) {
+  return Boolean(err && err.challenge === true);
+}
+
+function pacingOf(ctx) {
+  return ctx.pacing || DEFAULT_PACING;
 }
 
 // 1. Session. Never signs in, enters credentials, or answers a challenge.
@@ -50,8 +60,17 @@ export const sessionStep = {
     }
     ctx.session = session;
     if (!session.signedIn) {
-      ctx.addError('session', 'signed out of safeway.com');
+      ctx.addError('session', `signed out of ${ctx.site || ctx.vendor}`);
       ctx.stop('signed_out');
+      return;
+    }
+    // A store with an account fingerprint saves and clips nothing without one (v2 design 5.2).
+    if (ctx.fingerprintRequired && !ctx.fingerprint) {
+      ctx.fail(
+        'session',
+        `no account fingerprint (${ctx.fingerprintReason || 'unknown reason'}), so nothing was saved or clipped at ${ctx.vendorName}`,
+      );
+      ctx.stop('session_error');
     }
   },
 };
@@ -98,15 +117,16 @@ async function pushBatch(ctx, batch) {
   }
 }
 
-// A challenge (HTML where JSON was expected) is never answered or retried: the run stops at the
-// first one, from any Safeway call, so no further call is made into it.
+// A challenge (the adapter's isChallenge, for Safeway HTML where JSON was expected) is never
+// answered or retried: the run stops at the first one, from any call to the store, so no further
+// call is made into it.
 function stopForChallenge(ctx, where) {
   ctx.fail('receipts', `${where}: stopping the run, the page needs attention (a challenge is never answered)`);
   ctx.stop('challenge');
 }
 
 // 2. Receipts: list them, fetch detail only for IDs the server does not know, push the new ones.
-// Stop rule: 5 detail failures in a row end the step; a challenge on any Safeway call ends the
+// Stop rule: 5 detail failures in a row end the step; a challenge on any call to the store ends the
 // whole run at once (receipts fetched before it are still pushed, that is the server's call).
 export const receiptsStep = {
   name: 'receipts',
@@ -118,7 +138,7 @@ export const receiptsStep = {
       headers = await ctx.adapter.listReceipts();
     } catch (err) {
       ctx.fail('receipts', `listing receipts failed: ${describe(err)}`, { http_status: err.status });
-      if (err instanceof SafewayChallengeError) stopForChallenge(ctx, 'listing receipts');
+      if (isChallengeError(err)) stopForChallenge(ctx, 'listing receipts');
       return;
     }
     const warnings = ctx.adapter.takeWarnings ? ctx.adapter.takeWarnings() : [];
@@ -132,23 +152,24 @@ export const receiptsStep = {
       wanted.push(header.receipt_id);
     }
 
+    const pacing = pacingOf(ctx);
     const fetched = [];
     let consecutive = 0;
     let challenged = false;
     for (const [index, id] of wanted.entries()) {
-      if (index > 0) await pause(ctx, DETAIL_PAUSE_MS);
+      if (index > 0) await pause(ctx, pacing.detailPauseMs);
       try {
         fetched.push(await ctx.adapter.getReceipt(id));
         consecutive = 0;
       } catch (err) {
         consecutive += 1;
         ctx.fail('receipts', `receipt ${id}: ${describe(err)}`, { http_status: err.status });
-        if (err instanceof SafewayChallengeError) {
+        if (isChallengeError(err)) {
           challenged = true;
           break;
         }
-        if (consecutive >= CONSECUTIVE_FAILURE_STOP) {
-          ctx.fail('receipts', `stopped after ${CONSECUTIVE_FAILURE_STOP} failures in a row`);
+        if (consecutive >= pacing.consecutiveFailureStop) {
+          ctx.fail('receipts', `stopped after ${pacing.consecutiveFailureStop} failures in a row`);
           break;
         }
       }
@@ -162,7 +183,7 @@ export const receiptsStep = {
 // 3. Offers: list the whole gallery and push it as one snapshot. Price-type offers in it become
 // price observations on the server (design 5.4 step 5, see the comment in the push below). The server expires stored
 // offers missing from a snapshot, so it is never split across requests, and an empty or
-// failed listing is never pushed. Listing needs only Safeway, so with the server down the
+// failed listing is never pushed. Listing needs only the store, so with the server down the
 // list is still taken for the clip step and only the push is skipped.
 export const offersStep = {
   name: 'offers',
@@ -207,10 +228,17 @@ export const offersStep = {
   },
 };
 
+// A store's clip allowlist from the registry; empty (nothing clipped) for an unknown store.
+export function clipAllowlistFor(vendor) {
+  const found = findVendor(vendor);
+  return found && Array.isArray(found.clipAllowlist) ? found.clipAllowlist : [];
+}
+
 // The offers the clip step may clip: unclipped, not yet ended, on the vendor's allowlist. Every
-// other program is recorded by the offers step and never clipped.
-export function clipTargets(offers, vendor, nowMs) {
-  const allowed = new Set(CLIP_ALLOWLIST[vendor] || []);
+// other program is recorded by the offers step and never clipped. allowlist: the adapter's
+// clipAllowlist, or a vendor id to look it up in the registry.
+export function clipTargets(offers, allowlist, nowMs) {
+  const allowed = new Set(Array.isArray(allowlist) ? allowlist : clipAllowlistFor(allowlist));
   const seen = new Set();
   return (offers || []).filter((offer) => {
     if (!offer || offer.status !== 'unclipped' || !allowed.has(offer.program)) return false;
@@ -244,7 +272,9 @@ export const clipStep = {
   needsServer: false,
   async run(ctx) {
     if (!Array.isArray(ctx.offers)) return; // the offer list failed: nothing to clip
-    const targets = clipTargets(ctx.offers, ctx.vendor, ctx.now().getTime());
+    const pacing = pacingOf(ctx);
+    const allowlist = Array.isArray(ctx.clipAllowlist) ? ctx.clipAllowlist : ctx.vendor;
+    const targets = clipTargets(ctx.offers, allowlist, ctx.now().getTime());
     let pending = [];
     const flush = async () => {
       if (pending.length === 0) return;
@@ -255,11 +285,12 @@ export const clipStep = {
 
     let consecutive = 0;
     for (const [index, offer] of targets.entries()) {
-      if (index > 0 && index % CLIP_BATCH_SIZE === 0) {
+      if (index > 0 && index % pacing.clipBatchSize === 0) {
         await flush();
-        await pause(ctx, CLIP_BATCH_PAUSE_MS);
+        if (ctx.stopped) break; // the server refused this store's events (account_mismatch)
+        await pause(ctx, pacing.clipBatchPauseMs);
       }
-      await pause(ctx, CLIP_PAUSE_MS);
+      await pause(ctx, pacing.clipPauseMs);
       const result = await clipOne(ctx, offer);
       const clipped_at = ctx.now().toISOString();
       if (result.ok) {
@@ -281,10 +312,10 @@ export const clipStep = {
         ctx.addError('clip', 'stopped clipping: the page needs attention (see the error before this one)');
         break;
       }
-      if (consecutive >= CONSECUTIVE_FAILURE_STOP) {
+      if (consecutive >= pacing.consecutiveFailureStop) {
         ctx.addError(
           'clip',
-          `stopped clipping after ${CONSECUTIVE_FAILURE_STOP} failures in a row (possible cap or throttling)`,
+          `stopped clipping after ${pacing.consecutiveFailureStop} failures in a row (possible cap or throttling)`,
         );
         break;
       }

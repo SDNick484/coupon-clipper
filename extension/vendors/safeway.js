@@ -1,4 +1,5 @@
-// The Safeway vendor adapter (design 5.2): session check, receipts, offers, and clipping.
+// The Safeway vendor adapter (design 5.2, v2 design 5.1): session check, receipts, offers, and
+// clipping. `safeway` at the bottom is its entry in the vendor registry (vendors/index.js).
 // getPrices is a stub: no working price lookup exists yet (design 5.4 step 5). Price-type offers
 // (PD/BASE: offerPrice and regularPrice) need nothing more here: normalizeOffer keeps them as
 // value_text and regular_price_cents, and the server turns them into price observations when the
@@ -30,7 +31,7 @@
 // (see safeway-normalize.js). UNVERIFIED: a full run of this module against safeway.com, the
 // site header capture, and whether a signed-out page still carries a (guest) SWY_SHOP_TOKEN.
 
-import { CLIP_ALLOWLIST } from '../lib/constants.js';
+import { DEFAULT_PACING } from '../lib/constants.js';
 import {
   NormalizeError,
   cleanId,
@@ -41,8 +42,16 @@ import {
   parseClipResponse,
   safeMessage,
 } from './safeway-normalize.js';
+import {
+  SAFEWAY_CLIP_ALLOWLIST,
+  SAFEWAY_ID,
+  SAFEWAY_NAME,
+  SAFEWAY_ORIGIN,
+  SAFEWAY_SESSION_URL,
+  SAFEWAY_SITE_HEADERS,
+} from './safeway-site.js';
 
-export const VENDOR_ID = 'safeway';
+export const VENDOR_ID = SAFEWAY_ID;
 export const BANNER = 'safeway';
 const INSTORE_PATH = '/order-account/api/instore';
 const OFFERS_PATH = '/abs/pub/xapi/offers/companiongalleryoffer';
@@ -67,12 +76,20 @@ export class SafewayHttpError extends Error {
 }
 
 // An HTML page where JSON was expected: probably a bot challenge. It is never answered, and
-// clipping stops at once.
+// clipping stops at once. `challenge: true` is how the core recognizes a challenge from any
+// adapter (lib/steps.js isChallengeError).
 export class SafewayChallengeError extends SafewayHttpError {
   constructor(status) {
     super(status, 'not JSON, possibly a challenge; not answered');
     this.name = 'SafewayChallengeError';
+    this.challenge = true;
   }
+}
+
+// The adapter's isChallenge (v2 design 5.1): a pageFetchJson result that is an HTML page or
+// not JSON where JSON was expected.
+export function isChallenge(response) {
+  return Boolean(response && (response.html || response.notJson));
 }
 
 // Something the run cannot fix by retrying: no session token, no store, or no site headers.
@@ -270,7 +287,7 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
   async function call(request) {
     const result = await exec(pageFetchJson, [request]);
     if (!result) throw new SafewayHttpError(0, 'the page did not answer');
-    if (result.html || result.notJson) {
+    if (isChallenge(result)) {
       // Probably a bot challenge page. The extension never answers one.
       throw new SafewayChallengeError(result.status);
     }
@@ -310,6 +327,14 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
   return {
     id: VENDOR_ID,
     banner: BANNER,
+    name: SAFEWAY_NAME,
+    origin: SAFEWAY_ORIGIN,
+    sessionUrl: SAFEWAY_SESSION_URL,
+    clipAllowlist: SAFEWAY_CLIP_ALLOWLIST,
+    pacing: DEFAULT_PACING,
+    isChallenge,
+    // No accountId(), capacity(), or unclip(): Safeway's account check is not required in v2
+    // (v2 design 5.2), it has no clip cap, and nothing is ever unclipped.
 
     // { signedIn, storeId, loyaltyId }, or signedIn false. Never signs in.
     async checkSession() {
@@ -381,7 +406,7 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
     // also puts the offer on the shopping list, cannot be left out. Returns { ok, alreadyClipped?, error?, httpStatus?, stop? }; `stop`
     // means clipping should stop now (a challenge, no session, or no site headers), whatever the count.
     async clip(offer) {
-      const allowed = CLIP_ALLOWLIST[VENDOR_ID];
+      const allowed = SAFEWAY_CLIP_ALLOWLIST;
       if (!offer || !allowed.includes(offer.program)) {
         // The clip step filters first. This is the second lock on the same door.
         throw new Error(`refusing to clip program ${offer && offer.program}: not on the allowlist`);
@@ -422,3 +447,20 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
     },
   };
 }
+
+// Safeway's entry in the vendor registry (vendors/index.js). The static members are the
+// adapter's own (the core reads them before any tab is open); createAdapter makes the adapter
+// for one run, inside the session tab.
+export const safeway = Object.freeze({
+  id: SAFEWAY_ID,
+  name: SAFEWAY_NAME,
+  origin: SAFEWAY_ORIGIN,
+  sessionUrl: SAFEWAY_SESSION_URL,
+  clipAllowlist: SAFEWAY_CLIP_ALLOWLIST,
+  pacing: DEFAULT_PACING,
+  isChallenge,
+  siteHeaders: SAFEWAY_SITE_HEADERS,
+  hasAccountId: false,
+  enabledByDefault: true, // v1's store: on after the upgrade, as it was
+  createAdapter: (options) => createSafewayAdapter(options),
+});

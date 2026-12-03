@@ -17,6 +17,8 @@
     "open_in_tab": true
   },
   "permissions": ["alarms", "storage", "scripting", "webRequest"],
-  "host_permissions": ["https://www.safeway.com/*"],
+  "host_permissions": [
+    "https://www.safeway.com/*"
+  ],
   "optional_host_permissions": ["http://*/*", "https://*/*"]
 }
