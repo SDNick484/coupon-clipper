@@ -376,9 +376,10 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
       return offers;
     },
 
-    // Clips one normalized offer, sending clipType C (clip) and L (add to list) as the site
-    // does. Returns { ok, alreadyClipped?, error?, httpStatus?, stop? }; `stop` means clipping
-    // should stop now (a challenge, no session, or no site headers), whatever the count.
+    // Clips one normalized offer with a single clipType C item. The site's own button also sends
+    // an L item (add to list); this adapter leaves it out so clipped offers do not land on the
+    // owner's shopping list. Returns { ok, alreadyClipped?, error?, httpStatus?, stop? }; `stop`
+    // means clipping should stop now (a challenge, no session, or no site headers), whatever the count.
     async clip(offer) {
       const allowed = CLIP_ALLOWLIST[VENDOR_ID];
       if (!offer || !allowed.includes(offer.program)) {
@@ -395,10 +396,7 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
           headers: await apiHeaders(),
           tokenHeaders: true,
           body: {
-            items: [
-              { clipType: 'C', itemId: offerId, itemType: offer.program },
-              { clipType: 'L', itemId: offerId, itemType: offer.program },
-            ],
+            items: [{ clipType: 'C', itemId: offerId, itemType: offer.program }],
           },
         });
         const result = parseClipResponse(json, offerId);

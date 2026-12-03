@@ -99,19 +99,23 @@ test('epoch milliseconds become UTC timestamps the server takes', () => {
   assert.equal(epochToIso(''), null);
 });
 
-test('clip responses: every item status 1 with a C item for the offer is success', () => {
-  const items = (s1, s2, id = '1000001') => ({
+test('clip responses: a C item for the offer with status 1 is success, with no L item needed', () => {
+  const cOnly = (s1, id = '1000001') => ({ items: [{ clipType: 'C', itemId: id, itemType: 'MF', status: s1 }] });
+  const withList = (s1, s2, id = '1000001') => ({
     items: [
       { clipType: 'C', itemId: id, itemType: 'MF', status: s1 },
       { clipType: 'L', itemId: id, itemType: 'MF', status: s2 },
     ],
   });
-  assert.deepEqual(parseClipResponse(items(1, 1), '1000001'), { ok: true });
-  assert.equal(parseClipResponse(items(1, 0), '1000001').ok, false);
-  assert.equal(parseClipResponse(items(1, 1, '1000002'), '1000001').ok, false);
+  assert.deepEqual(parseClipResponse(cOnly(1), '1000001'), { ok: true });
+  assert.deepEqual(parseClipResponse(withList(1, 1), '1000001'), { ok: true });
+  // A failed list echo does not decide a clip that succeeded.
+  assert.deepEqual(parseClipResponse(withList(1, 0), '1000001'), { ok: true });
+  assert.equal(parseClipResponse(cOnly(1, '1000002'), '1000001').ok, false);
+  assert.equal(parseClipResponse(cOnly(0), '1000001').ok, false);
   assert.equal(parseClipResponse({ items: [] }, '1000001').ok, false);
   assert.equal(parseClipResponse(null, '1000001').ok, false);
-  const refused = items(0, 0);
+  const refused = cOnly(0);
   refused.items[0].errorMsg = 'Offer limit reached for 1234567890';
   assert.deepEqual(parseClipResponse(refused, '1000001'), { ok: false, error: 'Offer limit reached for #' });
 });

@@ -472,19 +472,19 @@ function itemMessage(item) {
   return typeof text === 'object' ? null : safeMessage(text);
 }
 
-// The clip response to { ok, alreadyClipped?, error? }. Success is every item with status 1
-// and a "C" item for this offer, as recorded in docs/safeway-api.md.
+// The clip response to { ok, alreadyClipped?, error? }. Success is the "C" item for this offer
+// with status 1, as recorded in docs/safeway-api.md. The adapter sends only a "C" item, so no "L"
+// item is required; any other items in the response (the site's "L" echo) do not decide it.
 export function parseClipResponse(json, offerId) {
   const items = json && Array.isArray(json.items) ? json.items : null;
   if (!items || items.length === 0) return { ok: false, error: 'the clip response had no items' };
   const good = (item) => item && Number(item.status) === 1;
   const clipItem = items.find((item) => item && item.clipType === 'C' && String(item.itemId) === offerId);
-  if (clipItem && items.every(good)) return { ok: true };
+  if (clipItem && good(clipItem)) return { ok: true };
   const failed = items.filter((item) => !good(item));
   const messages = failed.map(itemMessage).filter(Boolean);
   // Already clipped, by the code or else the wording. The clip ("C") item decides when there is
-  // one (the "L" list item repeats it, and a list failure alone does not undo a clip); without
-  // one, any failed item saying so counts.
+  // one (a failed "L" item alone does not undo a clip); without one, any failed item saying so counts.
   if (clipItem ? isAlreadyClippedItem(clipItem) : failed.some(isAlreadyClippedItem)) {
     return { ok: true, alreadyClipped: true };
   }

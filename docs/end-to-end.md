@@ -145,11 +145,6 @@ Leave this tab open, on the coupons page. The run will use it.
 The extension does these calls inside the page, using the page's own cookies. It uses your open
 tab and leaves it open.
 
-A side effect to expect: the clip request sends both `C` (clip) and `L` (add to the shopping
-list), as the site does, so the offers also land on your Safeway shopping list. This is the
-documented behavior ([`safeway-api.md`](safeway-api.md) "Clip"), not a bug, but a list of
-several hundred items is a surprise if nobody said so.
-
 If the run stops early, the next **Run now** continues: it only clips offers that are still
 unclipped.
 
@@ -305,7 +300,7 @@ This is the real test.
    one of each kind if you can tell them apart: a manufacturer coupon, a store coupon, and a
    personalized deal.
 3. Find your Safeway shopping list on the site (it is under your account, as "My List" or the
-   list icon). The clipped offers should be on it, because both `C` and `L` are sent.
+   list icon). The clipped offers should not be on it: the extension sends only `C` (clip).
 4. Compare the counts. The popup's **Clipped** should be close to the number the site now shows
    as clipped, and the server agrees:
    ```sh
