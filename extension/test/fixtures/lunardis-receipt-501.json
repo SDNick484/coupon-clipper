@@ -1,18 +1,39 @@
 {
-  "receipt": {
-    "id": "aaaa00000000000000000501",
-    "dateTime": "2026-11-20T18:57:00",
-    "storeName": "Example Market 9999",
-    "items": [
-      { "quantity": 2, "description": "Example Yogurt 32 oz", "price": "5.98" },
-      { "quantity": 1, "description": "Example Bread", "price": "$3.49", "upc": "0000000700006" },
-      { "quantity": 1.35, "description": "Example Deli Turkey", "price": "11.20" }
-    ],
-    "subtotal": "20.67",
-    "tax": "0.00",
-    "total": "20.67",
-    "points": 20,
-    "customer": { "id": "cust-0001", "phone": "5550100" },
-    "authenticationToken": "tok-SECRET-123"
-  }
+  "shoppingHistoryItems": [
+    { "itemAmount": 2, "itemName": "Example Yogurt 32 oz", "name": "Example Yogurt 32 oz", "price": 5.98, "itemPrice": 3.49, "originalPrice": 3.49, "id": 90000000001, "itemType": 200, "additionalInfo": null },
+    { "itemAmount": 1, "itemName": "Example Bread", "name": "Example Bread", "price": 3.49, "itemPrice": 3.49, "originalPrice": 3.49, "id": 90000000002, "itemType": 200, "additionalInfo": null },
+    { "itemAmount": 3, "itemName": "Example Deli Turkey", "name": "Example Deli Turkey", "price": 11.2, "itemPrice": 3.99, "originalPrice": 3.99, "id": 90000000003, "itemType": 200, "additionalInfo": null },
+    { "itemAmount": 2, "itemName": "CRV Deposit", "name": "CRV Deposit", "price": 0.1, "itemPrice": 0.05, "originalPrice": 0.05, "id": 90000000004, "itemType": 209, "additionalInfo": null },
+    { "itemAmount": 1, "itemName": "Example Coupon Adjustment", "name": "Example Coupon Adjustment", "price": -2.1, "itemPrice": -2.1, "originalPrice": -2.1, "id": 90000000005, "itemType": 200, "additionalInfo": null }
+  ],
+  "shoppingHistory": {
+    "timestamp": 1795201020,
+    "redeem": 0,
+    "currencyId": 1,
+    "currencySymbol": "$",
+    "subTotalAmount": 18.67,
+    "tax": 0,
+    "totalAmount": 18.67,
+    "merchantTransactionId": "900000000501",
+    "laneId": 9
+  },
+  "branchDetails": {
+    "branchId": 9999,
+    "name": "Example Market 9999",
+    "address": "1 Example Way, Exampleville XX 00000",
+    "phone": "555-0100"
+  },
+  "deviceId": "device-0001",
+  "isMiniLoyalty": false,
+  "isTrackingReceipt": false,
+  "merchantId": 4242,
+  "showTax": true,
+  "tenders": [ { "type": "Credit", "amount": 18.67, "last4": "0000", "customerRef": "cust-0001" } ],
+  "totalCredit": 0,
+  "offers": [],
+  "gifts": [],
+  "rewards": [],
+  "balance": 20,
+  "customer": { "id": "cust-0001", "phone": "5550100" },
+  "authenticationToken": "tok-SECRET-123"
 }
