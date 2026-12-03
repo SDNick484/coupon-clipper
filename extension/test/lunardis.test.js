@@ -27,7 +27,10 @@ import {
   normalizeLineItem,
   normalizeOffer,
   normalizeOfferList,
+  normalizeOrdersCount,
+  normalizeOrdersMonth,
   normalizeReceiptDetail,
+  normalizeReceiptHeader,
 } from '../vendors/lunardis-normalize.js';
 import { NormalizeError } from '../vendors/safeway-normalize.js';
 import { safeway } from '../vendors/safeway.js';
@@ -38,7 +41,11 @@ const CUSTOMER = 'cust-0001';
 const PHONE = '5550100';
 const SALT = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
 const ALLOWED = 'buy_x_get_y_at_z_dollars_off_trig_list';
-const SECRETS = [TOKEN, CUSTOMER, PHONE];
+const AUTH_TOKEN = 'auth-SECRET-456';
+const RECEIPT_ID = '900000501';
+// Planted in the fake page's data. The receipt detail carries the store's address and phone, the
+// tenders, and the customer; none of it may reach a request, the server, or the run state.
+const SECRETS = [TOKEN, AUTH_TOKEN, CUSTOMER, PHONE, '1 Example Way', '555-0100', 'device-0001', 'last4', 'Example Market 9999'];
 
 // ---- Normalizers ----------------------------------------------------------------------
 
@@ -124,32 +131,83 @@ test('more than 1000 UPCs on one offer are cut to 1000 with a warning', () => {
   assert.match(warnings[0], /1002 UPCs/);
 });
 
-test('a receipt: lines without UPCs are sent by name, one with a UPC keeps it, money is cents', () => {
-  const receipt = normalizeReceiptDetail(fixture('lunardis-receipt-501.json'), { receipt_id: 'aaaa00000000000000000501' });
-  assert.deepEqual(receipt, {
-    receipt_id: 'aaaa00000000000000000501',
-    purchase_date: '2026-11-20',
-    purchase_time: '18:57',
-    item_count: 3,
-    final_total_cents: 2067,
-    tax_cents: 0,
-    line_items: [
-      { name: 'Example Yogurt 32 oz', quantity: 2, weight_item: false, regular_total_cents: 598, regular_price_cents: 299 },
-      { name: 'Example Bread', quantity: 1, weight_item: false, upc: '0000000700006', regular_total_cents: 349, regular_price_cents: 349 },
-      { name: 'Example Deli Turkey', quantity: 1.35, weight_item: true, regular_total_cents: 1120 },
-    ],
-  });
-  for (const secret of SECRETS) assert.equal(JSON.stringify(receipt).includes(secret), false);
+test('ordersCount: the months with visits, newest first', () => {
+  assert.deepEqual(normalizeOrdersCount(fixture('lunardis-orders-count.json')), [
+    { year: 2026, month: 11 },
+    { year: 2026, month: 10 },
+    { year: 2025, month: 12 },
+  ]);
+  assert.deepEqual(normalizeOrdersCount({ years: [] }), []);
+  assert.deepEqual(normalizeOrdersCount({ years: [{ year: 2025, months: [{ month: 1, visits: 1 }, { month: 3, visits: 2 }] }, { year: 2026, months: [{ month: 2, visits: 1 }] }] }), [
+    { year: 2026, month: 2 }, { year: 2025, month: 3 }, { year: 2025, month: 1 },
+  ]);
+  assert.throws(() => normalizeOrdersCount({}), NormalizeError);
+  assert.throws(() => normalizeOrdersCount({ years: [{ year: 2026 }] }), NormalizeError);
 });
 
-test('receipt problems are refused, not guessed: wrong receipt, no date, no lines, a line with no description', () => {
+test('a month of receipts: the ID as a string, the date from year, month, and day, the totals in cents', () => {
+  const { headers, warnings } = normalizeOrdersMonth(fixture('lunardis-orders-2026-11.json'), { year: 2026, month: 11 });
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(headers, [
+    { receipt_id: '900000501', purchase_date: '2026-11-20', final_total_cents: 1867, tax_cents: 0 },
+    { receipt_id: '900000502', purchase_date: '2026-11-08', final_total_cents: 450, tax_cents: 36 },
+  ]);
+  const odd = normalizeOrdersMonth({ receipts: [{ day: 31, id: 1, totalAmount: 1 }, { day: 3 }, { day: 5, id: 7, totalAmount: 1 }] }, { year: 2026, month: 11 });
+  assert.deepEqual(odd.headers.map((h) => h.receipt_id), ['7']);
+  assert.equal(odd.warnings.length, 2);
+  assert.throws(() => normalizeOrdersMonth({}, { year: 2026, month: 11 }), NormalizeError);
+  assert.throws(() => normalizeReceiptHeader({ id: 5, day: 1 }, { year: 2026, month: 13 }), /date/);
+});
+
+test('a receipt: lines go by name with no UPC, the line total is reduced_total_cents, the time is read in UTC', () => {
+  const header = { receipt_id: RECEIPT_ID, purchase_date: '2026-11-20', final_total_cents: 1867, tax_cents: 0 };
+  const receipt = normalizeReceiptDetail(fixture('lunardis-receipt-501.json'), header);
+  assert.deepEqual(receipt, {
+    receipt_id: RECEIPT_ID,
+    purchase_date: '2026-11-20',
+    purchase_time: '18:57', // the store's wall clock encoded as UTC: never converted to a zone
+    item_count: 5,
+    store_id: '9999',
+    final_total_cents: 1867,
+    tax_cents: 0,
+    line_items: [
+      { name: 'Example Yogurt 32 oz', quantity: 2, weight_item: false, reduced_total_cents: 598 },
+      { name: 'Example Bread', quantity: 1, weight_item: false, reduced_total_cents: 349 },
+      { name: 'Example Deli Turkey', quantity: 3, weight_item: false, reduced_total_cents: 1120 },
+      { name: 'CRV Deposit', quantity: 2, weight_item: false, reduced_total_cents: 10 },
+      { name: 'Example Coupon Adjustment', quantity: 1, weight_item: false, reduced_total_cents: -210 },
+    ],
+  });
+  // The lines add up to the receipt's total, and none carries an ID, a UPC, or a regular price.
+  assert.equal(receipt.line_items.reduce((sum, l) => sum + l.reduced_total_cents, 0), receipt.final_total_cents);
+  for (const line of receipt.line_items) {
+    for (const key of ['upc', 'bpn', 'tcin', 'dpci', 'regular_price_cents', 'regular_total_cents']) assert.equal(key in line, false);
+  }
+  const text = JSON.stringify(receipt);
+  for (const secret of SECRETS) assert.equal(text.includes(secret), false, secret);
+  assert.equal(text.includes('90000000001'), false, 'the internal item ID is not sent');
+});
+
+test('receipt quantities: a negative or missing itemAmount keeps the line', () => {
+  assert.equal(normalizeLineItem({ itemName: 'Return', itemAmount: -2, price: -4 }, 0).quantity, 2);
+  assert.equal(normalizeLineItem({ itemName: 'Adjustment', price: -1 }, 0).quantity, 1);
+  assert.equal(normalizeLineItem({ itemName: 'Free item', itemAmount: 1, price: 0 }, 0).reduced_total_cents, 0);
+  assert.equal('reduced_total_cents' in normalizeLineItem({ itemName: 'No price', itemAmount: 1 }, 0), false);
+});
+
+test('receipt problems are refused, not guessed: a bad shape, no date, no lines, a line with no name', () => {
   const good = fixture('lunardis-receipt-501.json');
-  assert.throws(() => normalizeReceiptDetail(good, { receipt_id: 'bbbb' }), /another receipt/);
-  assert.throws(() => normalizeReceiptDetail({ receipt: { ...good.receipt, dateTime: 'soon' } }), /date/);
-  assert.throws(() => normalizeReceiptDetail({ receipt: { id: 'r1', dateTime: '2026-11-20T10:00:00' } }), /no line items/);
-  assert.throws(() => normalizeReceiptDetail('x'), /unrecognized/);
-  assert.throws(() => normalizeLineItem({ quantity: 1 }, 0), /no description/);
-  assert.throws(() => normalizeReceiptDetail({ receipt: { ...good.receipt, items: [{ quantity: 1 }] } }), /line 1/);
+  const header = { receipt_id: RECEIPT_ID };
+  assert.throws(() => normalizeReceiptDetail('x', header), /unrecognized/);
+  assert.throws(() => normalizeReceiptDetail({ ...good, shoppingHistoryItems: undefined }, header), /unrecognized/);
+  assert.throws(() => normalizeReceiptDetail(good, {}), /no usable id/);
+  assert.throws(() => normalizeReceiptDetail({ ...good, shoppingHistory: { timestamp: 'soon' } }, header), /date/);
+  // With a bad timestamp, the list's date stands and no time is sent.
+  const dated = normalizeReceiptDetail({ ...good, shoppingHistory: { timestamp: 'soon', totalAmount: 1 } }, { ...header, purchase_date: '2026-11-20' });
+  assert.equal(dated.purchase_date, '2026-11-20');
+  assert.equal('purchase_time' in dated, false);
+  assert.throws(() => normalizeLineItem({ itemAmount: 1 }, 0), /no name/);
+  assert.throws(() => normalizeReceiptDetail({ ...good, shoppingHistoryItems: [{ itemAmount: 1 }] }, header), /line 1/);
 });
 
 // ---- A fake appcard.com page ------------------------------------------------------------
@@ -157,8 +215,17 @@ test('receipt problems are refused, not guessed: wrong receipt, no date, no line
 // Stands in for exec(func, args). It records every request the adapter makes, answers like the
 // page would, and checks that only pageAppCard is ever injected. `behavior` can make the page
 // show the sign-in modal, answer 401 or a sign-in HTML page, or fail activations.
-function fakePage({ modal = false, hasToken = true, probeStatus = 200, activate = () => ({ ok: true, status: 200, json: {} }), customerId = CUSTOMER } = {}) {
+function fakePage({
+  modal = false,
+  hasToken = true,
+  probeStatus = 200,
+  activate = () => ({ ok: true, status: 200, json: {} }),
+  customerId = CUSTOMER,
+  months = true,
+  listStatus = 200,
+} = {}) {
   const page = { requests: [], ops: [] };
+  const count = months ? fixture('lunardis-orders-count.json') : { years: [] };
   page.exec = async (func, args) => {
     assert.equal(func, pageAppCard, 'only pageAppCard runs in the page');
     const req = args[0];
@@ -174,6 +241,11 @@ function fakePage({ modal = false, hasToken = true, probeStatus = 200, activate 
     if (/unclipped_recommendation_flag/.test(req.url)) return { ok: true, status: 200, json: fixture('lunardis-offers.json') };
     if (/offers\/clipped/.test(req.url)) return { ok: true, status: 200, json: fixture('lunardis-clipped.json') };
     if (/\/activate/.test(req.url)) return activate(req, page);
+    if (/\/ordersCount$/.test(req.url)) {
+      return listStatus === 200 ? { ok: true, status: 200, json: count } : { ok: false, status: listStatus, message: 'Invalid token passed' };
+    }
+    const month = req.url.match(/\/merchant\/\{merchant\}\/(\d{4})\/(\d{2})\/orders\?/);
+    if (month) return { ok: true, status: 200, json: fixture(`lunardis-orders-${month[1]}-${month[2]}.json`) };
     if (/\/receipts\//.test(req.url)) return { ok: true, status: 200, json: fixture('lunardis-receipt-501.json') };
     return { ok: false, status: 404 };
   };
@@ -181,30 +253,61 @@ function fakePage({ modal = false, hasToken = true, probeStatus = 200, activate 
   return page;
 }
 
-test('the adapter reads the offer list and the receipt through the page, with placeholders only', async () => {
+test('the adapter reads offers and receipts through the page, with placeholders only', async () => {
   const page = fakePage();
-  const adapter = createLunardisAdapter({ exec: page.exec });
+  const adapter = createLunardisAdapter({ exec: page.exec, sleep: async () => {} });
   assert.deepEqual(await adapter.checkSession(), { signedIn: true, storeId: null });
   await adapter.listOffers();
   assert.equal(await adapter.accountId(), CUSTOMER);
-  const receipt = await adapter.getReceipt('aaaa00000000000000000501');
-  assert.equal(receipt.receipt_id, 'aaaa00000000000000000501');
   assert.deepEqual(page.requests.map((r) => [r.method, r.url.split('?')[0]]), [
     ['GET', '/baseapi/1.0/token/{token}/offers/unclipped_recommendation_flag'],
     ['GET', '/baseapi/1.0/token/{token}/offers/unclipped_recommendation_flag'],
     ['GET', '/baseapi/1.0/token/{token}/offers/clipped'],
-    ['GET', '/baseapi/1.0/merchant/{merchant}/receipts/aaaa00000000000000000501'],
   ]);
   assert.match(page.requests[1].url, /page_size=1000.*branch_id=\{branch_id\}.*unclipped_only=False/);
-  assert.equal(page.requests[3].apiKey, true);
   await assert.rejects(adapter.getReceipt('../x'), /valid id/);
 });
 
-test('listReceipts reports no receipts and calls nothing: the receipt-list request is not captured yet', async () => {
+test('listReceipts: ordersCount, then one paced call per month with visits, newest first, both headers on every call', async () => {
   const page = fakePage();
-  const adapter = createLunardisAdapter({ exec: page.exec });
-  assert.deepEqual(await adapter.listReceipts(), []);
-  assert.deepEqual(page.ops, []);
+  const sleeps = [];
+  const adapter = createLunardisAdapter({ exec: page.exec, sleep: async (ms) => sleeps.push(ms), random: () => 0.5 });
+  const headers = await adapter.listReceipts();
+  assert.deepEqual(headers.map((h) => [h.receipt_id, h.purchase_date]), [
+    ['900000501', '2026-11-20'],
+    ['900000502', '2026-11-08'],
+    ['900000503', '2026-10-03'],
+    ['900000504', '2025-12-24'],
+  ]);
+  assert.deepEqual(page.requests.map((r) => r.url), [
+    '/baseapi/1.0/merchant/{merchant}/ordersCount',
+    '/baseapi/1.0/merchant/{merchant}/2026/11/orders?branch_id={branch_id}',
+    '/baseapi/1.0/merchant/{merchant}/2026/10/orders?branch_id={branch_id}',
+    '/baseapi/1.0/merchant/{merchant}/2025/12/orders?branch_id={branch_id}',
+  ]);
+  for (const request of page.requests) {
+    assert.deepEqual(request.headers, { 'api-key': '{api_key}', 'x-authentication-token': '{auth_token}' });
+    assert.equal(request.method, 'GET');
+  }
+  assert.deepEqual(sleeps, [550, 550, 550]); // 0.3 to 0.8 s before each month's call
+  assert.deepEqual(adapter.takeWarnings(), []);
+});
+
+test('getReceipt: the authenticationToken goes in the query and no header; the list entry fills what the detail lacks', async () => {
+  const page = fakePage();
+  const adapter = createLunardisAdapter({ exec: page.exec, sleep: async () => {} });
+  await adapter.listReceipts();
+  page.requests.length = 0;
+  const receipt = await adapter.getReceipt(RECEIPT_ID);
+  assert.equal(receipt.receipt_id, RECEIPT_ID);
+  assert.deepEqual(page.requests.map((r) => [r.method, r.url, r.headers]), [
+    ['GET', `/baseapi/1.0/merchant/{merchant}/receipts/${RECEIPT_ID}?authenticationToken={auth_token}`, undefined],
+  ]);
+});
+
+test('a refused receipt list (403, invalid token) is an error, not an empty list', async () => {
+  const adapter = createLunardisAdapter({ exec: fakePage({ listStatus: 403 }).exec, sleep: async () => {} });
+  await assert.rejects(adapter.listReceipts(), /HTTP 403 \(Invalid token passed\)/);
 });
 
 test('checkSession: signed out with no token, with the sign-in modal open, or on a 401; other errors throw', async () => {
@@ -244,6 +347,7 @@ test('the registry entry: appcard.com, the session page, the fingerprint, off by
 
 test('pacing is the v2 design 5.4 numbers: 0.3 to 0.8 s per clip, 15 to 25 s every 12, 5 failures stop', () => {
   assert.deepEqual(LUNARDIS_PACING, {
+    listPauseMs: [300, 800],
     detailPauseMs: [300, 800],
     clipPauseMs: [300, 800],
     clipBatchSize: 12,
@@ -342,7 +446,7 @@ function loop({ server, page, vendors = [lunardis], clock = fakeClock(), safeway
 
 const sentFor = (base, vendor) => base.sent.filter((s) => s.vendor === vendor);
 
-test('a run: the fingerprint goes on every request, only the allowed offers are activated, the list step is skipped cleanly', async () => {
+test('a run: receipts and offers reach the server with the fingerprint, and only the allowed offers are activated', async () => {
   const { server, base } = recordingServer();
   const page = fakePage();
   const run = loop({ server, page });
@@ -354,16 +458,20 @@ test('a run: the fingerprint goes on every request, only the allowed offers are 
   const sent = sentFor(base, 'lunardis');
   assert.ok(sent.length > 0);
   assert.ok(sent.every((s) => s.fingerprint === digest), 'every ingest request carries the fingerprint');
-  // The receipts step found nothing and pushed nothing; the snapshot went up with every offer.
-  assert.equal(base.receiptsPosted.length, 0);
+  // All four receipts were listed and fetched, and pushed by name (no UPC, no regular price).
+  assert.deepEqual(base.receiptsPosted.map((r) => r.receipt_id), ['900000501', '900000502', '900000503', '900000504']);
+  assert.ok(base.receiptsPosted.every((r) => r.line_items.length === 5 && r.line_items.every((l) => !('upc' in l))));
+  assert.equal(base.receiptsPosted[0].purchase_date, '2026-11-20');
   const snapshot = base.offersPosted[0];
   assert.deepEqual(snapshot.map((o) => o.offer_id), ['7000001', '7000002', '7000003', '7000004', '7000005', '7000007']);
   assert.deepEqual(snapshot.find((o) => o.offer_id === '7000003').program_type, 'points_multiplier_example');
   assert.deepEqual(base.eventsPosted.map((e) => [e.offer_id, e.result]), [['7000001', 'ok'], ['7000002', 'ok']]);
   const record = base.named('postRun')[0].args[0];
   assert.equal(record.account_label, "Lunardi's account");
-  assert.equal(record.receipts_new, 0);
+  assert.equal(record.receipts_new, 4);
   assert.equal(record.offers_clipped, 2);
+  // The same fixture answers every receipt, so the totals come from it, not the lists.
+  assert.equal(page.requests.filter((r) => /\/receipts\//.test(r.url)).length, 4);
 });
 
 test('clip pacing: a random 0.3 to 0.8 s before each clip and a 15 to 25 s pause every 12', async () => {
@@ -373,7 +481,7 @@ test('clip pacing: a random 0.3 to 0.8 s before each clip and a 15 to 25 s pause
       brand: 'Example Brand', offerType: ALLOWED, upcList: [],
     })),
   };
-  const page = fakePage();
+  const page = fakePage({ months: false });
   const inner = page.exec;
   page.exec = async (func, args) => {
     if (args[0].op === 'fetch' && /unclipped_recommendation_flag/.test(args[0].url) && !/page_size=1&/.test(args[0].url)) {
@@ -458,50 +566,77 @@ test('no account ID in the page: nothing is saved or clipped, and no request car
   assert.equal(base.offersPosted.length, 0);
 });
 
-test('the session token, customer ID, and phone number never appear in anything sent to the server', async () => {
+test('no token, customer ID, phone, address, or tender detail appears in anything sent to the server', async () => {
   const { server, base } = recordingServer();
-  // The page's offers carry the customer ID, phone, and a token in an image URL (the fixture);
-  // a failing clip's message carries a long digit run.
+  // The page's offers carry the customer ID, phone, and a token in an image URL, and the receipt
+  // detail carries the store's address and phone, the tenders, the customer, and a token (the
+  // fixtures); a failing clip's message carries a long digit run.
   const page = fakePage({ activate: () => ({ ok: false, status: 500, message: `failed for ${PHONE}${PHONE}` }) });
-  const adapter = createLunardisAdapter({ exec: page.exec });
   const run = loop({ server, page });
   await runVendors(run.deps);
-  // A receipt is normalized from JSON that carries all three, too.
-  const receipt = await adapter.getReceipt('aaaa00000000000000000501');
   const everything = JSON.stringify([
+    base.receiptsPosted,
     base.sent.map((s) => ({ name: s.name, args: s.args })),
     base.offersPosted,
     base.eventsPosted,
     base.named('postRun').map((c) => c.args),
-    receipt,
     await run.states.lunardis.read(),
   ]);
-  assert.ok(base.sent.length > 0 && base.offersPosted.length > 0);
+  assert.ok(base.sent.length > 0 && base.offersPosted.length > 0 && base.receiptsPosted.length === 4);
+  assert.equal(base.receiptsPosted[0].store_id, '9999'); // branchId is the one branchDetails field sent
   for (const secret of SECRETS) assert.equal(everything.includes(secret), false, `${secret} leaked`);
   assert.equal(JSON.stringify(page.requests).includes('tok-'), false);
 });
 
 // ---- The in-page function, against a stubbed page ------------------------------------------
 
-test('pageAppCard fills the token into the URL inside the page and never returns it', async () => {
+test('pageAppCard reads each value where the page keeps it, fills placeholders inside the page, and never returns one', async () => {
+  const MERCHANT = '4242';
   const urls = [
-    `https://appcard.com/baseapi/1.0/token/${TOKEN}/offers/clipped?branch_id=br-9999&api_key=key-0000&page_size=1000`,
-    'https://appcard.com/baseapi/1.0/merchant/merch-0001/something',
+    `https://appcard.com/baseapi/1.0/merchant/${MERCHANT}/ordersCount`,
+    'https://appcard.com/baseapi/1.0/offers/clipped?branch_id=br-9999&api-key=key-0000&page_size=1000',
+    `https://appcard.com/baseapi/1.0/customers/${CUSTOMER}/loyalty?branch_id=br-9999`,
+    'https://example.com/other?branch_id=wrong',
   ];
-  const keys = { customerProfile: JSON.stringify({ user: { customer_id: CUSTOMER, phone: PHONE } }) };
-  const storage = {
-    get length() { return Object.keys(keys).length; },
-    key: (i) => Object.keys(keys)[i],
-    getItem: (k) => keys[k] ?? null,
+  const keys = { [MERCHANT]: TOKEN, at: 'not-the-path-token-0000000000' };
+  const storage = { getItem: (k) => keys[k] ?? null };
+  const idbEntry = { merchantId: 4242, value: JSON.stringify({ authenticationToken: AUTH_TOKEN, merchantId: 4242 }) };
+  const idbReads = [];
+  const fakeIndexedDB = {
+    open(name) {
+      const request = {};
+      setTimeout(() => {
+        request.result = {
+          close() {},
+          transaction: (store, mode) => ({
+            objectStore: (storeName) => ({
+              get(key) {
+                idbReads.push([name, store, mode, storeName, key]);
+                const get = {};
+                setTimeout(() => {
+                  get.result = key === `ac:cache:appcard.com:${MERCHANT}:base` ? idbEntry : undefined;
+                  get.onsuccess();
+                }, 0);
+                return get;
+              },
+            }),
+          }),
+        };
+        request.onsuccess();
+      }, 0);
+      return request;
+    },
   };
   const fetched = [];
-  const saved = Object.fromEntries(['window', 'document', 'performance', 'location', 'fetch', 'getComputedStyle'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const names = ['window', 'document', 'performance', 'location', 'fetch', 'getComputedStyle', 'indexedDB'];
+  const saved = Object.fromEntries(names.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   const set = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  set('window', { localStorage: storage, sessionStorage: { length: 0, key: () => null, getItem: () => null } });
+  set('window', { localStorage: storage });
   set('document', { querySelectorAll: () => [] });
   set('performance', { getEntriesByType: () => urls.map((name) => ({ name })) });
   set('location', { href: 'https://appcard.com/app/available-coupons' });
   set('getComputedStyle', () => ({ visibility: 'visible' }));
+  set('indexedDB', fakeIndexedDB);
   set('fetch', async (url, init) => {
     fetched.push({ url, init });
     return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => '{"offers":[]}' };
@@ -510,21 +645,42 @@ test('pageAppCard fills the token into the URL inside the page and never returns
     const session = await pageAppCard({ op: 'session' });
     assert.deepEqual(session, { ok: true, hasToken: true, hasBranch: true, hasMerchant: true, signInModal: false });
     assert.deepEqual(await pageAppCard({ op: 'account' }), { ok: true, customerId: CUSTOMER });
-    const result = await pageAppCard({
+
+    // The path token is localStorage[merchant], not localStorage.at.
+    const clip = await pageAppCard({
       op: 'fetch',
       method: 'PUT',
       url: '/baseapi/1.0/token/{token}/offers/7000001/activate?branchId={branch_id}',
-      apiKey: true,
     });
-    assert.deepEqual(result, { ok: true, status: 200, json: { offers: [] }, html: false, message: null });
-    assert.equal(fetched[0].url, `/baseapi/1.0/token/${TOKEN}/offers/7000001/activate?branchId=br-9999&api_key=key-0000`);
+    assert.deepEqual(clip, { ok: true, status: 200, json: { offers: [] }, html: false, message: null });
+    assert.equal(fetched[0].url, `/baseapi/1.0/token/${TOKEN}/offers/7000001/activate?branchId=br-9999`);
     assert.equal(fetched[0].init.method, 'PUT');
     assert.equal(fetched[0].init.credentials, 'include');
-    // A placeholder the page cannot fill is an error, and no call is made.
+    assert.equal(idbReads.length, 0, 'IndexedDB is read only when a request needs the authenticationToken');
+
+    // A list call: the api key and the authenticationToken go as headers.
+    await pageAppCard({
+      op: 'fetch',
+      url: '/baseapi/1.0/merchant/{merchant}/ordersCount',
+      headers: { 'api-key': '{api_key}', 'x-authentication-token': '{auth_token}' },
+    });
+    assert.equal(fetched[1].url, `/baseapi/1.0/merchant/${MERCHANT}/ordersCount`);
+    assert.equal(fetched[1].init.headers['api-key'], 'key-0000');
+    assert.equal(fetched[1].init.headers['x-authentication-token'], AUTH_TOKEN);
+    assert.equal(fetched[1].init.headers.Accept, 'application/json');
+    assert.deepEqual(idbReads, [['ac-cache', 'ac-kv', 'readonly', 'ac-kv', `ac:cache:appcard.com:${MERCHANT}:base`]]);
+
+    // The detail call: the authenticationToken in the query, no headers.
+    await pageAppCard({ op: 'fetch', url: '/baseapi/1.0/merchant/{merchant}/receipts/900000501?authenticationToken={auth_token}' });
+    assert.equal(fetched[2].url, `/baseapi/1.0/merchant/${MERCHANT}/receipts/900000501?authenticationToken=${AUTH_TOKEN}`);
+    assert.deepEqual(Object.keys(fetched[2].init.headers), ['Accept']);
+
+    // A value the page does not hold is an error and no call is made.
     urls.length = 0;
     assert.deepEqual(await pageAppCard({ op: 'session' }), { ok: true, hasToken: false, hasBranch: false, hasMerchant: false, signInModal: false });
     assert.deepEqual(await pageAppCard({ op: 'fetch', url: '/x/{token}' }), { ok: false, status: 0, error: 'no token in the page' });
-    assert.equal(fetched.length, 1);
+    assert.deepEqual(await pageAppCard({ op: 'fetch', url: '/x/{merchant}' }), { ok: false, status: 0, error: 'no merchant in the page' });
+    assert.equal(fetched.length, 3);
   } finally {
     for (const [name, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
