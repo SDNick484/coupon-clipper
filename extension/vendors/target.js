@@ -44,6 +44,7 @@ import {
   normalizeTargetOffer,
   offerPageFrom,
   orderListFrom,
+  redeemedCountsFrom,
   savedOffersFrom,
 } from './target-normalize.js';
 
@@ -310,6 +311,7 @@ export function createTargetAdapter({
   let calls = 0;
   let challenged = null;
   let storeId; // from checkSession (undefined until then); null when no store is picked
+  let redeemed = new Map(); // offer ID -> redeemed_count, from checkSession's saved-offers GET
 
   // One call into the page. Paced (a random list pause after the first call of the run) unless
   // the caller paces it itself. After a challenge no further call is made.
@@ -411,8 +413,9 @@ export function createTargetAdapter({
     // { signedIn, storeId }. Signed in when the saved-offers GET answers 200; 401 or 403 is
     // signed out. Never signs in.
     async checkSession() {
+      let json;
       try {
-        await call({
+        json = await call({
           url: `${API_ORIGIN}${SAVED_OFFERS_FALLBACK_PATH}`,
           method: 'GET',
           auth: 'loyalty',
@@ -424,8 +427,10 @@ export function createTargetAdapter({
         }
         throw err;
       }
-      // Nothing in the response is kept here: capacity() reads the slots again after the offer
-      // list, just before the save plan, so they are current.
+      // Only each saved offer's redeemed_count is kept, for the offer snapshot (listOffers).
+      // capacity() reads the slots again after the offer list, just before the save plan, so
+      // they are current.
+      redeemed = redeemedCountsFrom(json);
       const page = await exec(pageReadSession, []);
       storeId = page && page.ok && page.storeId ? String(page.storeId) : null;
       return { signedIn: true, storeId };
@@ -477,7 +482,8 @@ export function createTargetAdapter({
     // The "Coupons to apply" grid, every page (1.2 to 2.2 s apart), as normalized offers: active
     // ones only, each once. Saved ones are status 'clipped'. Entries that cannot be normalized
     // are left out and reported through takeWarnings(). Paging stops at the last page, a page
-    // with nothing new, or MAX_OFFER_PAGES.
+    // with nothing new, or MAX_OFFER_PAGES. An offer the session check's saved-offers list names
+    // with a redeemed_count carries it (the server's "not used up" rule).
     async listOffers() {
       const store = await requireStore();
       const offers = [];
@@ -496,7 +502,10 @@ export function createTargetAdapter({
           }
           try {
             const offer = normalizeTargetOffer(entry, { timeZone });
-            if (offer !== null) offers.push(offer);
+            if (offer === null) return;
+            // Uses spent, only for an offer the saved-offers list names; grid-only offers carry none.
+            if (redeemed.has(offer.offer_id)) offer.redeemed_count = redeemed.get(offer.offer_id);
+            offers.push(offer);
           } catch (err) {
             if (!(err instanceof NormalizeError)) throw err;
             warnings.push(`offer ${index + 1} on page ${page}: ${err.message}`);

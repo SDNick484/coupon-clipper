@@ -127,7 +127,10 @@ step 6).
    `is_storewide`, `auto_applied`, and `redemption_limit` are copied when present. `ends_at` is
    the last second of `expiration_date` in the browser's time zone (`expiration_time` only when
    there is no date), since Target shows that date as the last day.
-2. **Push** the whole list as one snapshot.
+2. **Push** the whole list as one snapshot. An offer that the session check's saved-offers GET
+   lists with a `redeemed_count` carries it, so the save plan can tell a used-up offer
+   (`redeemed_count` >= `redemption_limit`) from one a person removed. Grid-only offers carry
+   none.
 3. **Capacity.** A fresh saved-offers GET: `total_earned_slots` is the cap (never a fixed 75),
    `total_filled_slots` the slots in use, and `offers[].offer_id` the IDs saved now, by anyone.
 4. **Plan.** `POST /api/v1/save-plan` with `{vendor, slots, reserve, saved}`. The reserve is the

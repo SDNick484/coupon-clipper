@@ -443,3 +443,21 @@ export function savedOffersFrom(json) {
   const filled = intIn(meta.total_filled_slots, 0, 1_000_000);
   return { slots, filled: filled ?? saved.length, saved };
 }
+
+// The saved-offers GET to a Map of offer ID to `redeemed_count` (uses already spent), for the
+// offers it lists with a usable count. The offer snapshot sends it so the server's save plan can
+// tell a used-up offer from one a person removed (docs/api.md "POST /api/v1/save-plan"). Only
+// IDs and counts are read. An unrecognized response gives an empty Map, never an error: the
+// count is an extra, and the session check that fetches it must not fail over it.
+export function redeemedCountsFrom(json) {
+  const counts = new Map();
+  const first = Array.isArray(json) ? json[0] : json;
+  if (!isObject(first) || !Array.isArray(first.offers)) return counts;
+  for (const entry of first.offers) {
+    if (!isObject(entry)) continue;
+    const id = cleanId(pick(entry, 'offer_id', 'id'));
+    const count = intIn(entry.redeemed_count, 0, 1_000_000);
+    if (id !== null && count !== null && !counts.has(id)) counts.set(id, count);
+  }
+  return counts;
+}

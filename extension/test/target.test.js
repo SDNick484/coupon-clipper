@@ -603,6 +603,11 @@ test('a Target run applies the plan: unsave then save, only the plan\'s unsaves,
   assert.deepEqual(r.server.eventsPosted.map((e) => [e.offer_id, e.action, e.result]), [
     ['800000003', 'unclip', 'ok'], ['800000002', 'clip', 'ok'], ['800000001', 'clip', 'ok'],
   ]);
+  // The snapshot that reached the server carries redeemed_count for the offers the saved-offers
+  // list names (800000003 here; 800000090 is not in the grid), and none for grid-only offers.
+  const snapshot = r.server.named('postOffers')[0].args[1];
+  assert.deepEqual(snapshot.filter((o) => 'redeemed_count' in o).map((o) => [o.offer_id, o.redeemed_count]), [['800000003', 1]]);
+  assert.equal(snapshot.length, 6);
   const record = r.server.named('postRun')[0].args[0];
   assert.equal(record.offers_clipped, 2);
   assert.equal(record.capacity_filled, 3);

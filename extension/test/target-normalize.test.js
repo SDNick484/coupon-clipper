@@ -20,6 +20,7 @@ import {
   offerPageFrom,
   orderListFrom,
   parsePlacedDate,
+  redeemedCountsFrom,
   savedOffersFrom,
 } from '../vendors/target-normalize.js';
 import { fixture } from './helpers.js';
@@ -274,4 +275,14 @@ test('the saved list: the cap from user_meta_data, slots in use, and saved IDs o
   );
   assert.throws(() => savedOffersFrom([]), NormalizeError);
   assert.throws(() => savedOffersFrom('x'), NormalizeError);
+});
+
+test('redeemed counts: offer ID to uses spent, only for listed offers with a usable count', () => {
+  const counts = redeemedCountsFrom(fixture('target-saved-offers.json'));
+  assert.deepEqual([...counts], [['800000003', 1], ['800000090', 0]]);
+  assert.deepEqual(
+    [...redeemedCountsFrom([{ offers: [{ offer_id: '1', redeemed_count: -1 }, { offer_id: '2', redeemed_count: '3' }, { offer_id: '3' }, { offer_id: 'bad id', redeemed_count: 1 }] }])],
+    [['2', 3]],
+  );
+  for (const odd of [null, [], 'x', [{}], [{ offers: 'no' }]]) assert.equal(redeemedCountsFrom(odd).size, 0);
 });
