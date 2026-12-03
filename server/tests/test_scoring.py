@@ -10,11 +10,17 @@ from coupon_clipper.scoring import (
     Matcher,
     OfferValue,
     active_offers,
+    bonus_department,
+    brand_fields,
+    cross_store_profile,
+    department_matches,
     find_basket_offers,
     find_deals,
     frequency_score,
     parse_value,
     score_deal,
+    score_offers,
+    shared_brand_matcher,
     top_deals,
     value_score,
 )
@@ -569,3 +575,129 @@ def test_amount_off_a_weight_item_is_spread_over_the_typical_weight(db):
     assert deal["why"].startswith(
         "$2.00 off with the coupon, against the $2.49/lb you usually pay (20% less)."
     )
+
+
+# One offer at a time: the Target save plan (v2 design sections 6.2 and 6.3) ---------------------
+
+
+def target_coupon(history, offer_id, description, value_text="$1 off"):
+    return history.offer(
+        offer_id,
+        program="circle_coupon",
+        program_type=None,
+        name="Coupon",
+        description=description,
+        value_text=value_text,
+    )
+
+
+def scored(db, *offer_ids):
+    rows = [db.execute("SELECT * FROM offers WHERE id = ?", (i,)).fetchone() for i in offer_ids]
+    found = score_offers(db, "target", NOW, rows)
+    return [found[i] for i in offer_ids]
+
+
+@pytest.fixture
+def two_stores(db):
+    """Tidyco bought at Safeway only; Brightex at Target only. Both brands known from offers."""
+    safeway, target = History(db, "safeway"), History(db, "target")
+    for n, brand in enumerate(["Tidyco", "Brightex"]):
+        safeway.offer(f"BRAND-{n}", brand=brand, status="expired")
+    safeway.buy({"name": "Tidyco Dish Soap", "price": 400, "department": "Household"}, 6, TODAY)
+    target.buy(
+        {"name": "Brightex Paper Towels", "price": 400, "department": "HOMECARE", "tcin": "1"},
+        6,
+        TODAY,
+    )
+    target.safeway = safeway
+    return target
+
+
+def test_a_brand_bought_at_any_store_counts_at_the_brand_tier(db, two_stores):
+    elsewhere = target_coupon(two_stores, "9000001", "Save $1.00 on any Tidyco product")
+    nowhere = target_coupon(two_stores, "9000002", "Save $1.00 on any Sunvale product")
+    found, missing = scored(db, elsewhere, nowhere)
+    assert (found.matched, found.tier) == (True, "brand")
+    # $1 off the $4.00 usual price at Safeway: 25%, value 1.0; six purchases; brand tier 0.6.
+    assert found.score == 60.0
+    assert (missing.matched, missing.score) == (False, 0.0)
+
+
+def test_product_matches_stay_within_the_store(db, two_stores):
+    # The coupon names Safeway's product exactly, but at Target it is only a brand match.
+    other_store = target_coupon(two_stores, "9000001", "Save $1.00 ONE Tidyco Dish Soap")
+    own_store = target_coupon(two_stores, "9000002", "Save $1.00 ONE Brightex Paper Towels")
+    assert [s.tier for s in scored(db, other_store, own_store)] == ["brand", "product"]
+
+
+def test_cross_store_brand_counts_add_up(db, two_stores):
+    two_stores.safeway.buy(
+        {"name": "Brightex Napkins", "price": 300, "department": "Household"}, 3, TODAY
+    )
+    matcher = shared_brand_matcher(db)
+    profiles = [build_profile(db, v, TODAY, matcher) for v in ("target", "safeway")]
+    merged = cross_store_profile(profiles[0], profiles[1:])
+    assert merged.brands["Brightex"].times_bought == 6 + 3
+    assert merged.brands["Brightex"].usual_price_cents == 400  # Target's own, the home store
+    assert merged.brands["Tidyco"].times_bought == 6
+    assert set(merged.products) == set(profiles[0].products)
+
+
+def test_target_coupons_name_their_brand_in_the_description(db, two_stores):
+    offer_id = target_coupon(two_stores, "9000001", "Save $1.00 on any Brightex product")
+    offer = db.execute("SELECT * FROM offers WHERE id = ?", (offer_id,)).fetchone()
+    profile = build_profile(db, "target", TODAY, shared_brand_matcher(db))
+    assert brand_fields("safeway") == ("brand", "name")
+    assert Matcher(profile).match(offer) is None
+    assert Matcher(profile, brand_fields=brand_fields("target")).match(offer).tier == "brand"
+
+
+@pytest.mark.parametrize(
+    ("fields", "department"),
+    [
+        ({"description": "$15 off when you spend $50 on Homecare items"}, ["homecare"]),
+        ({"description": "$10 off when you spend $40 or more on Beauty products"}, ["beauty"]),
+        ({"name": "Bonus: $15 off $50 Homecare"}, ["homecare"]),
+        ({"description": "$5 off spend $25 on Home Care.", "category": None}, ["home", "care"]),
+        ({"description": "$5 off when you spend $25", "category": "Toys"}, ["toy"]),
+        ({"description": "$5 off your order"}, []),
+    ],
+)
+def test_bonus_department(fields, department):
+    offer = {"category": None, "description": None, "name": None, "value_text": None, **fields}
+    assert bonus_department(offer) == department
+
+
+@pytest.mark.parametrize(
+    ("department", "named", "expected"),
+    [
+        ("HOMECARE", ["homecare"], True),
+        ("Home Care", ["homecare"], True),
+        ("HOMECARE", ["home", "care"], True),
+        ("Beauty & Personal Care", ["beauty"], True),
+        ("Toys", ["homecare"], False),
+        ("Home Decor", ["home", "care"], False),
+        ("Toys", [], False),
+    ],
+)
+def test_department_matches(department, named, expected):
+    assert department_matches(department, named) is expected
+
+
+def test_bonus_scores_zero_when_no_trip_reached_it(db, two_stores):
+    def bonus(offer_id, spend, off):
+        return two_stores.offer(
+            offer_id,
+            program="circle_bonus",
+            program_type=None,
+            description=f"${off} off when you spend ${spend} on Homecare items",
+            value_text=f"${off} off",
+            min_purchase_cents=spend * 100,
+        )
+
+    # Six trips with $4.00 of Homecare each.
+    reached, unreached = scored(db, bonus("9000001", 4, 1), bonus("9000002", 5, 1))
+    assert (reached.matched, reached.tier) == (True, "bonus")
+    # $1 off $4: 25%, value 1.0; reached on all six trips; bonus weight 1.0.
+    assert reached.score == 100.0
+    assert (unreached.matched, unreached.score) == (True, 0.0)

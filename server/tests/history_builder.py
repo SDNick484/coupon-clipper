@@ -31,7 +31,7 @@ class History:
 
     def receipt(self, day: date | str, items: list[dict], total_cents: int | None = None) -> int:
         """Items: dicts with name, price (cents per unit, or per lb), and optional department,
-        qty, weight, discount (cents off the line), and upc."""
+        qty, weight, discount (cents off the line), and upc or tcin (Target: no UPC)."""
         self._receipts += 1
         day = day if isinstance(day, str) else day.isoformat()
         lines = []
@@ -56,7 +56,8 @@ class History:
             ),
         ).lastrowid
         for line_no, (item, qty, regular_total, discount, reduced_total) in enumerate(lines, 1):
-            upc = item.get("upc") or self.upc(item["name"])
+            tcin = item.get("tcin")
+            upc = None if tcin else item.get("upc") or self.upc(item["name"])
             product_id = upsert_product(
                 self.conn,
                 self.vendor,
@@ -64,20 +65,22 @@ class History:
                 bpn=None,
                 name=item["name"],
                 department=item.get("department"),
+                tcin=tcin,
             )
             weight = item.get("weight", False)
             unit_reduced = item["price"] - (discount if not weight else 0)
             self.conn.execute(
-                "INSERT INTO line_items (vendor, receipt_id, line_no, product_id, upc, name,"
-                " department, quantity, weight_item, regular_price_cents, discount_cents,"
+                "INSERT INTO line_items (vendor, receipt_id, line_no, product_id, upc, tcin,"
+                " name, department, quantity, weight_item, regular_price_cents, discount_cents,"
                 " reduced_price_cents, regular_total_cents, discount_total_cents,"
-                " reduced_total_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " reduced_total_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     self.vendor,
                     receipt_id,
                     line_no,
                     product_id,
                     upc,
+                    tcin,
                     item["name"],
                     item.get("department"),
                     qty,

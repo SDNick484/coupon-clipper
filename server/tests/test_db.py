@@ -299,7 +299,7 @@ def _rows(conn, table):
 def test_safeway_rows_survive_the_rebuild_with_the_same_ids(fresh):
     _v1_database(fresh)
     before = {table: _rows(fresh, table) for table in V1_TABLES}
-    assert db_module.migrate(fresh) == 2
+    assert db_module.migrate(fresh) == db_module.latest_version()
     for table in V1_TABLES:
         after = _rows(fresh, table)
         # Every v1 column keeps its value; new columns are added alongside.
@@ -469,3 +469,21 @@ def test_migration_refuses_dangling_references(fresh):
     with pytest.raises(MigrationError, match="foreign key violations"):
         db_module.migrate(fresh, [*migrations, dangling])
     assert db_module.schema_version(fresh) == 0
+
+
+# Migration 0003: Target's redeemed_count (v2 design section 6.3) --------------------------------
+
+
+def test_redeemed_count_column(fresh):
+    db_module.migrate(fresh)
+    assert "redeemed_count" in columns(fresh, "offers")
+    at = "2026-01-01T00:00:00Z"
+    insert = (
+        "INSERT INTO offers (vendor, vendor_offer_id, program, first_seen, last_seen, status,"
+        " clip_eligible, redemption_limit, redeemed_count)"
+        " VALUES ('target', ?, 'circle_coupon', ?, ?, 'clipped', 1, 2, ?)"
+    )
+    fresh.execute(insert, ("9000001", at, at, 1))
+    fresh.execute(insert, ("9000002", at, at, None))
+    with pytest.raises(sqlite3.IntegrityError):
+        fresh.execute(insert, ("9000003", at, at, -1))

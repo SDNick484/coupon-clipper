@@ -38,7 +38,7 @@ Request bodies over 4 MiB are refused with 413 (a global ceiling; a route may se
 Liveness check. Opens the database.
 
 ```json
-{"status": "ok", "schema_version": 2}
+{"status": "ok", "schema_version": 3}
 ```
 
 ## Ingest
@@ -90,6 +90,7 @@ Other refusals: 400 `{"error": "body is not valid JSON"}`, 415
 | `POST /api/v1/prices` | 1 MiB | 2,000 observations |
 | `POST /api/v1/runs` | 64 KiB | 100 errors |
 | `POST /api/v1/runs/lease` | 4 KiB | |
+| `POST /api/v1/save-plan` | 128 KiB | 1,000 saved ids |
 
 ### Account fingerprint
 
@@ -227,6 +228,7 @@ Optional fields added for Target and Lunardi's:
 |---|---|---|
 | `is_storewide` | boolean | Target's `is_storewide`. |
 | `redemption_limit` | 0 to 1,000,000 | Uses per offer (Target). |
+| `redeemed_count` | 0 to 1,000,000 | Uses already spent (Target's saved offers list). With `redemption_limit`, says when an offer is used up (see the save plan). |
 | `auto_applied` | boolean | Applies at checkout with no save (Target). Never clip eligible. |
 | `upc_list` | list of up to 1,000 identifiers | Qualifying UPCs (AppCard's `upcList`). |
 
@@ -250,7 +252,8 @@ buys in the `product` tier.
 extension had not saved it, and null when it is not saved. A snapshot showing an offer unsaved
 sets null; one showing it saved keeps an `extension` mark. The offers table also has
 `no_resave_since`, which only the save plan writes (when a person removed an offer the
-extension saved); ingest never reads or changes it. Both are described in the table's comments
+extension saved; see [`POST /api/v1/save-plan`](#post-apiv1save-plan)); ingest never reads or
+changes it. Both are described in the table's comments
 in `migrations/0002_multi_vendor.sql`. Neither changes the counts in the response.
 
 **Price-type offers become price observations.** A current offer that states a sale price (a
@@ -362,6 +365,91 @@ While another machine's lease is live, it is 409 and the run is skipped:
 `{"released": true}` when this machine held it, even if expired, and `{"released": false}`
 when nobody did or another machine's lease has expired. Releasing another machine's live
 lease is 409 with the same body as above, and the lease stays.
+
+### `POST /api/v1/save-plan`
+
+Which Target offers to save (v2 design sections 5.3 and 6.3), in
+`server/coupon_clipper/save_plan.py`. Target's account holds a limited number of saved "Coupons
+to apply" offers, so the extension asks for a plan each run, after it pushes the offer snapshot,
+and applies it: unsave first, then save, then report each as a clip event (`action: unclip` for
+an unsave). The ingest rules above apply, including the account fingerprint. The route reads
+history and writes only the do-not-resave mark below.
+
+```json
+{"vendor": "target", "slots": 75, "reserve": 8,
+ "saved": ["9000001", "9000002", "9000003"]}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `vendor` | `target` | The only store with a cap. Any other known store is a 400 with `"this store has no save plan"`. |
+| `slots` | 0 to 1,000 | The account's slots (`user_meta_data.total_earned_slots`), read every run. |
+| `reserve` | 0 to `slots` | Slots to leave free for a person to save by hand. The extension computes it (5, or 10% of `slots` if larger). More than `slots` is a 400. |
+| `saved` | list of up to 1,000 offer ids, none repeated | Every offer saved on the account right now, whoever saved it. |
+
+```json
+{"save": ["9000007", "9000004"], "unsave": ["9000003"], "keep": ["9000001", "9000002"]}
+```
+
+- **`save`**: offer ids to save, best first. Stop when the account is full.
+- **`unsave`**: offer ids the extension saved, to unsave first, worst first. Each pairs with a
+  `save` (see Swaps), so applying the whole plan never changes how many slots are in use
+  except by filling free ones.
+- **`keep`**: every id in `saved` that is not in `unsave`, in request order.
+
+**Whose save it is.** An offer in `saved` is the extension's only when the server has it with
+`saved_by` `extension`, its newest ok clip event is a `clip` (not an `unclip`), and it has no
+do-not-resave mark. Every other id in `saved`, including one the server has never seen, is a
+person's. **A person's save is never in `unsave`.**
+
+**How many the extension may hold:** `slots` minus the person's saves minus `reserve` (never
+below zero). The candidates are the extension's own saves and every offer that is current, clip
+eligible (not auto-applied), not used up (`redeemed_count` < `redemption_limit` when both are
+known), not in `saved`, and not marked do-not-resave.
+
+**Ranking**, best first:
+
+1. Offers the household's history matches, with a score above zero, by score.
+2. Offers with no history match at all, by value alone (`100 * value`, the deal score's value
+   part, so $3.00 or 25% off is 100 and $9.00 or more is 300).
+3. Offers history matches that score zero (a bonus no trip reached), by value.
+4. The extension's saves that can no longer be used: ended, used up, or no longer eligible.
+
+Ties go to the larger saving, then the sooner expiry, then the offer id.
+
+- **Coupons** ("Coupon:" offers, `circle_coupon`) get the deal score (see Deals below), each
+  as if it were the only offer for what it matches. Target's brand coupons name the brand only
+  in the description ("Save $3.00 ONE Example Dish Soap ..."), so for Target the description is
+  searched for the brand too. The tiers: `product` when the offer names the brand and words of
+  a product bought **at Target**; `brand` when it names a brand bought **at any store** (counts
+  add up across stores, and the usual price is Target's when the brand was bought there, else
+  the store where it was bought most); `department` as for Safeway.
+- **Bonuses** ("Bonus:" offers, `circle_bonus`, such as "$15 off when you spend $50 on Homecare
+  items") name a department, from `category` or else the words after the threshold amount. It
+  matches a product department (from `product_classification`) whose words contain its words or
+  the other way round, or that is the same with spaces dropped ("Home Care" and "HOMECARE"). A
+  bonus scores `100 * value * frequency`, where value is the larger of `amount / threshold /
+  0.25` and `amount / 300` (capped at 3) and frequency counts the Target trips in the last year
+  whose spend in that department reached the threshold, as the deal score counts purchases
+  (`0.4 + 0.6 * min(1, trips / 6)`). No such trip scores zero. A bonus whose department the
+  household has never bought in has no history.
+
+**Fill and swaps.** Free slots take the best waiting offers in the top of the ranking. Past
+that, an extension save outside the top is unsaved only as a **swap**: the best offer still
+waiting replaces the worst such save, then the next pair, while the new offer beats the old
+one. It beats it when it is in a better rank group, or in the same group with a score (or value)
+at least **25% and 10 points higher** (`SWAP_MARGIN_RATIO` and `SWAP_MARGIN_POINTS`). The margin
+stops two offers of nearly equal score trading places on every run. Because unsaves happen
+only as swaps, when a person's saves eat into the reserve the extension stops adding and never
+unsaves to win the slots back.
+
+**Do not resave.** Before ranking, an offer the extension saved (newest ok clip event a
+`clip`) that the latest snapshot shows unsaved, that is missing from `saved`, and that has
+neither ended nor been used up was removed by a person. Its `no_resave_since` is set to now,
+and the plan never saves it again. The mark is never cleared; it lasts until the offer ends. An
+offer missing from the snapshot is expired, not removed, so it is never marked. The extension
+should post its clip events (including unsaves) before asking for the next plan: an unsave the
+server has not heard of looks like a person's removal.
 
 ### `POST /api/v1/runs`
 
