@@ -5,7 +5,10 @@
 // - Never sends cookies and never follows redirects: an Access login redirect means the
 //   service token is missing or wrong, and the client reports that instead of following it.
 // - Errors: ServerUnreachableError (network failure, timeout, or a gateway or tunnel error),
-//   LeaseHeldError (409 from the lease routes), ServerHttpError (any other refusal).
+//   AccountMismatchError (409 account_mismatch from any ingest route, the lease included),
+//   LeaseHeldError (any other 409 from the lease routes), ServerHttpError (any other refusal).
+// - The account fingerprint (v2 design 5.2): a client made with withFingerprint(hex) sends
+//   X-Account-Fingerprint on every request, for one vendor's ingest. The base client sends none.
 
 import { SERVER_LEASE_TIMEOUT_MS, SERVER_TIMEOUT_MS } from './constants.js';
 
@@ -33,20 +36,38 @@ export class LeaseHeldError extends ServerHttpError {
   }
 }
 
+// The server refused a vendor's request because a different account is signed in at that store
+// than the one it pinned. Nothing was written and no lease was granted.
+export class AccountMismatchError extends ServerHttpError {
+  constructor(body) {
+    super(409, 'a different account is signed in at this store (account_mismatch)', body);
+    this.name = 'AccountMismatchError';
+    this.vendor = body && typeof body.vendor === 'string' ? body.vendor : null;
+  }
+}
+
+export const FINGERPRINT_HEADER = 'X-Account-Fingerprint';
+const HEX64 = /^[0-9a-f]{64}$/;
+
 function isGatewayStatus(status) {
   return status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 530);
 }
 
-export function createServerClient({
-  baseUrl,
-  accessClientId = '',
-  accessClientSecret = '',
-  fetchImpl = globalThis.fetch,
-  timeoutMs = SERVER_TIMEOUT_MS,
-}) {
+export function createServerClient(options) {
+  const {
+    baseUrl,
+    accessClientId = '',
+    accessClientSecret = '',
+    fetchImpl = globalThis.fetch,
+    timeoutMs = SERVER_TIMEOUT_MS,
+    accountFingerprint = '',
+  } = options;
+  if (accountFingerprint && !HEX64.test(accountFingerprint)) {
+    throw new Error('the account fingerprint must be 64 lowercase hex characters');
+  }
   const root = String(baseUrl).replace(/\/+$/, '');
 
-  async function request(method, path, { query, body, timeout = timeoutMs } = {}) {
+  async function request(method, path, { query, body, timeout = timeoutMs, fingerprint = true } = {}) {
     const url = new URL(root + path);
     for (const [key, value] of Object.entries(query || {})) url.searchParams.set(key, value);
     const headers = { Accept: 'application/json' };
@@ -54,6 +75,7 @@ export function createServerClient({
       headers['CF-Access-Client-Id'] = accessClientId;
       headers['CF-Access-Client-Secret'] = accessClientSecret;
     }
+    if (accountFingerprint && fingerprint) headers[FINGERPRINT_HEADER] = accountFingerprint;
     const init = {
       method,
       headers,
@@ -88,6 +110,7 @@ export function createServerClient({
       json = null;
     }
     if (!response.ok) {
+      if (response.status === 409 && json && json.error === 'account_mismatch') throw new AccountMismatchError(json);
       if (response.status === 409 && path === '/api/v1/runs/lease') throw new LeaseHeldError(json);
       throw new ServerHttpError(response.status, `HTTP ${response.status}`, json);
     }
@@ -95,6 +118,19 @@ export function createServerClient({
   }
 
   return {
+    // The same client, sending this vendor's account fingerprint on every request.
+    withFingerprint(hex) {
+      return createServerClient({ ...options, accountFingerprint: hex });
+    },
+    // GET /api/v1/fingerprint-salt: the vendor's salt, 64 lowercase hex characters. Sent without
+    // a fingerprint, since the fingerprint is made from it.
+    async fingerprintSalt(vendor) {
+      const result = await request('GET', '/api/v1/fingerprint-salt', { query: { vendor }, fingerprint: false });
+      if (!result || result.vendor !== vendor || typeof result.salt !== 'string' || !HEX64.test(result.salt)) {
+        throw new ServerHttpError(200, 'the server sent a malformed fingerprint salt', null);
+      }
+      return result.salt;
+    },
     async knownReceiptIds(vendor) {
       const result = await request('GET', '/api/v1/known-receipts', { query: { vendor } });
       return Array.isArray(result && result.receipt_ids) ? result.receipt_ids : [];
