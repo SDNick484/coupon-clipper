@@ -81,3 +81,55 @@ GET /baseapi/1.0/merchant/<merchant>/receipts/<receiptId>?authenticationToken=<t
 - The rendered receipt shows the store, date and time, and lines of quantity, description, and
   price, then subtotal, tax, total, and points earned. No UPCs were visible on the rendered
   receipt; check the JSON for them before deciding how lines map to products.
+
+## What the extension does with this (`extension/vendors/lunardis.js`)
+
+- **Session.** Signed in when the page holds a token, no sign-in modal is open, and the offer
+  list answers 200 (a one-offer probe of the gallery call). A 401 is signed out. The extension
+  never signs in.
+- **Offers.** Two calls, both with `page_size=1000` and `include_upc=true`: the gallery
+  (`unclipped_only=False`) and the clipped list. They are merged into one snapshot, because the
+  server expires any stored offer a snapshot leaves out. If either list fills a whole page, the
+  run notes that offers may be missing (no second page is requested).
+- **Clip.** `PUT .../offers/<offerId>/activate`, only for an offer whose `offerType` is on the
+  allowlist. The allowlist is one type, `buy_x_get_y_at_z_dollars_off_trig_list`, kept in step
+  with `CLIP_ALLOWLIST_TYPES` in `server/coupon_clipper/ingest.py`. An offer of any other type,
+  or with none, is recorded and never clipped. A 401 or an HTML page where JSON was expected
+  stops Lunardi's for that run and nothing else.
+- **Pacing.** A random 0.3 to 0.8 s before each clip, a random 15 to 25 s pause after every 12,
+  and five failures in a row stop clipping.
+- **Where the page's values come from.** The adapter looks in the page's own request URLs
+  first (`performance` resource entries for `/baseapi/` calls: the token in the path, `branch_id`,
+  `api_key` or `api-key`, the merchant in `/merchant/<merchant>/`), then in the page's local and
+  session storage. The values are used inside the page and never returned to the extension. The
+  customer ID is returned for one use, the account fingerprint, which hashes it and drops it.
+- **Offer mapping.** `program` `appcard`, `program_type` from `offerType`, `value_text` from
+  `title` (the server reads the savings out of it; with no title it is built from `saveValue`),
+  `brand` and `name` from `brand`, `description` from `details`, `category`, `starts_at` from
+  `effectiveDate`, `ends_at` from `expireDate` (local times, a bare date expires at the end of
+  its day), `redemption_limit` from `redemptionLimitPerTransaction`, and `upc_list` from `upcList`.
+
+## Still to record (needs the owner, signed in on appcard.com)
+
+None of this was visible in the capture. Until it is recorded, the code below is unverified.
+
+1. **The receipt-list request.** `listReceipts()` reports no receipts and makes no call, so the
+   receipts step skips cleanly. Capture the request behind `https://appcard.com/app/receipts`
+   (URL, method, and response shape) and write `listReceipts()` from it.
+2. **The receipt JSON.** `getReceipt` and `lunardis-normalize.js` read the shape the rendered
+   receipt implies: an object (or `{ "receipt": {...} }`) with `id`, `dateTime`, `items` (each
+   `quantity`, `description`, `price`, and `upc` if present), `total`, and `tax`, with money in
+   dollars. Record the real field names and whether lines carry UPCs. With no UPC, lines go to
+   the server by name (v2 design 6.2) and offers match them by brand and name words.
+3. **Where the page keeps its values.** Confirm the token, `branch_id`, merchant, `api_key`, and
+   customer ID are found by the lookup above, and where each really lives. If the customer ID
+   is not found, a run saves and clips nothing for this store (it needs the fingerprint).
+4. **How long the session lasts**, and whether the sign-in modal is detected (the check looks
+   for a visible dialog with a phone field or "sign in" text; the real modal was not seen).
+   If the session is short, the fallback is a content script in the lunardis.com iframe (v2
+   design 5.5).
+5. **The already-clipped answer** to a repeated activate (the code treats a failure whose
+   message says "already clipped" or "activated" as success), and whether an activate of an
+   alcohol offer needs anything more.
+
+Record the findings here and finish the receipt code on this branch before merging.

@@ -1,0 +1,15 @@
+{
+  "offers": [
+    {
+      "offerId": "7000004", "activated": true, "title": "SAVE $0.75", "saveValue": "75",
+      "brand": "Example Bread", "category": "Bakery", "upcList": ["0000000700006"],
+      "offerType": "buy_x_get_y_at_z_dollars_off_trig_list", "expireDate": "2026-12-31T23:59:59"
+    },
+    {
+      "offerId": "7000007", "title": "SAVE $1.25", "saveValue": "125",
+      "brand": "Example Soup", "category": "Pantry", "upcList": ["0000000700007"],
+      "offerType": "buy_x_get_y_at_z_dollars_off_trig_list", "expireDate": "2026-12-31T23:59:59"
+    }
+  ],
+  "categories": []
+}

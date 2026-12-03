@@ -13,6 +13,7 @@ test('the manifest is MV3 with only the permissions the design allows', () => {
     'https://www.target.com/*',
     'https://api.target.com/*',
     'https://redsky.target.com/*',
+    'https://appcard.com/*',
   ]);
   // webRequest observes (never blocks or changes) the page's own requests to safeway.com, to
   // read the site's fixed headers at runtime (lib/site-headers.js). No webRequestBlocking.

@@ -1,0 +1,38 @@
+{
+  "offers": [
+    {
+      "offerId": "7000001", "activated": false, "title": "SAVE $1.00", "saveValue": "100",
+      "brand": "Example Yogurt", "category": "Dairy", "categories": ["Dairy"],
+      "upcList": ["0000000700001", "0000000700002", "0000000700001"],
+      "details": "Save $1.00 on any one Example Yogurt 32 oz tub.\nLimit 1 per visit.",
+      "offerType": "buy_x_get_y_at_z_dollars_off_trig_list",
+      "effectiveDate": "2026-12-01T00:00:00", "clipStartDate": "2026-12-01T00:00:00", "expireDate": "2026-12-31T23:59:59",
+      "clipLimitPerScope": 1, "redemptionLimitPerTransaction": 5, "ageRestricted": false, "budgetBased": true,
+      "customerId": "cust-0001", "phone": "5550100", "image": "https://appcard.com/baseapi/1.0/token/tok-SECRET-123/img/7000001.png"
+    },
+    {
+      "offerId": "7000002", "activated": false, "title": "SAVE $2.50", "saveValue": "250",
+      "brand": "Example Deli", "category": "Deli", "categories": ["Deli", "Meat"],
+      "upcList": ["0000000700003"],
+      "offerType": "buy_x_get_y_at_z_dollars_off_trig_list",
+      "expireDate": "2026-12-15", "ageRestricted": false
+    },
+    {
+      "offerId": "7000003", "activated": false, "title": "Earn 10X points on Example Snacks", "saveValue": "0",
+      "brand": "Example Snacks", "category": "Snacks", "upcList": ["0000000700004"],
+      "offerType": "points_multiplier_example", "expireDate": "2026-12-31T23:59:59"
+    },
+    {
+      "offerId": "7000004", "activated": true, "title": "SAVE $0.75", "saveValue": "75",
+      "brand": "Example Bread", "category": "Bakery", "upcList": [],
+      "offerType": "buy_x_get_y_at_z_dollars_off_trig_list", "expireDate": "2026-12-31T23:59:59"
+    },
+    {
+      "offerId": "7000005", "activated": false, "saveValue": "300",
+      "brand": "Example Liqueur", "category": "Spirits", "upcList": ["0000000700005"],
+      "ageRestricted": true
+    },
+    { "title": "SAVE $9.99", "offerType": "buy_x_get_y_at_z_dollars_off_trig_list" }
+  ],
+  "categories": [{ "name": "Dairy" }, { "name": "Deli" }]
+}
