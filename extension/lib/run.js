@@ -316,7 +316,14 @@ async function leaseAndRun(ctx, deps, useAdapter) {
     try {
       await useAdapter(async (adapter) => {
         ctx.useAdapter(adapter);
-        await runSteps(ctx, deps);
+        try {
+          await runSteps(ctx, deps);
+        } finally {
+          // The session tab was replaced or reopened mid-run (lib/session-tab.js): a note for the
+          // record, not a failure, since the run carried on.
+          const notes = adapter && typeof adapter.takeTabEvents === 'function' ? adapter.takeTabEvents() : [];
+          for (const note of notes) ctx.addError('session', note);
+        }
       });
     } catch (err) {
       ctx.fail('session', `could not use a ${ctx.site} tab: ${err && err.message ? err.message : err}`);

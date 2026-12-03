@@ -10,6 +10,8 @@ import { withSafewayTab } from '../lib/session-tab.js';
 function fakeChrome(tabs, { neverLoads = false } = {}) {
   const calls = [];
   const listeners = new Set();
+  const replacedListeners = new Set();
+  const removedListeners = new Set();
   const byId = new Map(tabs.map((t) => [t.id, t]));
   const navigate = (id, url) => {
     const tab = byId.get(id);
@@ -26,6 +28,19 @@ function fakeChrome(tabs, { neverLoads = false } = {}) {
   return {
     calls,
     byId,
+    // What Chrome does on its own: swap a tab for a new one (prerendering), or close it. With
+    // silent: true the tab is gone before Chrome's event reaches the extension.
+    replace(oldId, newId) {
+      const tab = byId.get(oldId);
+      byId.delete(oldId);
+      byId.set(newId, { ...tab, id: newId });
+      for (const l of [...replacedListeners]) l(newId, oldId);
+    },
+    close(id, { silent = false } = {}) {
+      byId.delete(id);
+      if (!silent) for (const l of [...removedListeners]) l(id, { isWindowClosing: false });
+    },
+    listening: () => listeners.size + replacedListeners.size + removedListeners.size,
     tabs: {
       query: async (q) => {
         calls.push(['query', q]);
@@ -55,9 +70,18 @@ function fakeChrome(tabs, { neverLoads = false } = {}) {
         addListener: (l) => listeners.add(l),
         removeListener: (l) => listeners.delete(l),
       },
+      onReplaced: {
+        addListener: (l) => replacedListeners.add(l),
+        removeListener: (l) => replacedListeners.delete(l),
+      },
+      onRemoved: {
+        addListener: (l) => removedListeners.add(l),
+        removeListener: (l) => removedListeners.delete(l),
+      },
     },
     scripting: {
       executeScript: async ({ target }) => {
+        if (!byId.has(target.tabId)) throw new Error(`No tab with id: ${target.tabId}.`);
         calls.push(['exec', target.tabId, byId.get(target.tabId).status]);
         return [{ result: 'done' }];
       },
@@ -130,4 +154,89 @@ test('nothing in the session tab module activates a tab or a window', async () =
   const { readFileSync } = await import('node:fs');
   const text = readFileSync(new URL('../lib/session-tab.js', import.meta.url), 'utf8');
   assert.doesNotMatch(text, /active:\s*true|windows\.|\.focus\(|focused:\s*true/);
+});
+
+// A run is long (Target's backfill is up to 40 receipt details, a minute or more), and Chrome can
+// swap the session tab for a new one or close it in that time. The run must keep going in a tab
+// it can use, and say what happened, instead of failing every call with "No tab with id".
+
+test('a session tab that Chrome replaces mid-run is followed to its new id, and closed afterwards', async () => {
+  const chrome = fakeChrome([]);
+  let events;
+  const result = await withSafewayTab(
+    chrome,
+    async (exec) => {
+      await exec(() => 1, []); // tab 100, opened by the run
+      chrome.replace(100, 555);
+      const after = await exec(() => 1, []);
+      events = exec.takeEvents();
+      return after;
+    },
+    opts(),
+  );
+  assert.equal(result, 'done');
+  assert.deepEqual(chrome.calls.filter((c) => c[0] === 'exec').map((c) => c[1]), [100, 555]);
+  assert.equal(chrome.byId.has(555), false); // the run opened it, so the run closes it
+  assert.equal(events.length, 1);
+  assert.match(events[0], /replaced the safeway\.com tab/);
+  assert.equal(chrome.listening(), 0); // no listener left behind
+});
+
+test('a session tab closed mid-run is reopened once in the background, and the run carries on', async () => {
+  const chrome = fakeChrome([{ id: 7, url: `${SAFEWAY_SESSION_URL}`, status: 'complete' }]);
+  let events;
+  const result = await withSafewayTab(
+    chrome,
+    async (exec) => {
+      await exec(() => 1, []); // the owner's tab 7
+      chrome.close(7);
+      const after = await exec(() => 1, []);
+      events = exec.takeEvents();
+      return after;
+    },
+    opts(),
+  );
+  assert.equal(result, 'done');
+  const created = chrome.calls.filter((c) => c[0] === 'create');
+  assert.equal(created.length, 1);
+  assert.equal(created[0][1].active, false);
+  assert.deepEqual(chrome.calls.filter((c) => c[0] === 'exec').map((c) => c[1]), [7, 100]);
+  assert.equal(chrome.byId.has(100), false); // the reopened tab is the run's, so it is closed
+  assert.equal(events.length, 1);
+  assert.match(events[0], /safeway\.com tab was closed/);
+  assert.equal(chrome.listening(), 0);
+});
+
+test('a call that finds the tab already gone, before Chrome says so, reopens it and retries once', async () => {
+  const chrome = fakeChrome([]);
+  const result = await withSafewayTab(
+    chrome,
+    async (exec) => {
+      await exec(() => 1, []);
+      chrome.close(100, { silent: true });
+      return exec(() => 1, []);
+    },
+    opts(),
+  );
+  assert.equal(result, 'done');
+  assert.deepEqual(chrome.calls.filter((c) => c[0] === 'exec').map((c) => c[1]), [100, 101]);
+});
+
+test('a tab lost a second time stops the run with a message that says so', async () => {
+  const chrome = fakeChrome([]);
+  await assert.rejects(
+    withSafewayTab(
+      chrome,
+      async (exec) => {
+        await exec(() => 1, []);
+        chrome.close(100);
+        await exec(() => 1, []); // reopened as 101
+        chrome.close(101);
+        return exec(() => 1, []);
+      },
+      opts(),
+    ),
+    /safeway\.com tab was closed during the run/,
+  );
+  assert.equal(chrome.listening(), 0);
 });

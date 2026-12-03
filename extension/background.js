@@ -60,14 +60,15 @@ async function recordOutcome(vendors, outcome, detail) {
 function withAdapterFor(vendor) {
   const capture = siteHeaders.get(vendor.id);
   return (fn) =>
-    withVendorTab(chrome, vendor, (exec) =>
-      fn(
-        vendor.createAdapter({
-          exec,
-          siteHeaders: capture ? () => capture.get({ waitMs: SITE_HEADERS_WAIT_MS }) : async () => null,
-        }),
-      ),
-    );
+    withVendorTab(chrome, vendor, (exec) => {
+      const adapter = vendor.createAdapter({
+        exec,
+        siteHeaders: capture ? () => capture.get({ waitMs: SITE_HEADERS_WAIT_MS }) : async () => null,
+      });
+      // What happened to the session tab mid-run, for the run record (lib/run.js).
+      adapter.takeTabEvents = () => exec.takeEvents();
+      return fn(adapter);
+    });
 }
 
 async function startRun(trigger) {

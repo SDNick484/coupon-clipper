@@ -107,8 +107,38 @@ export async function withVendorTab(
     await refreshExistingTab(chromeApi, tab, { sessionUrl, site, loadTimeoutMs });
     await wait(settleMs);
   }
-  const tabId = tab.id;
-  const exec = async (func, args) => {
+  // A run can last minutes (Target's backfill), and the tab can go away under it: Chrome swaps a
+  // tab for a new one with a new id (prerendering, chrome.tabs.onReplaced), or the tab is closed,
+  // by the owner or by the browser. Follow a replacement; when the tab is gone, open the run's own
+  // tab once and carry on. Each of these is noted in events (exec.takeEvents()) for the run's
+  // record, so a live run says which one happened.
+  let tabId = tab.id;
+  let gone = false;
+  let reopened = false;
+  let events = [];
+  const onReplaced = (addedTabId, removedTabId) => {
+    if (removedTabId !== tabId) return;
+    tabId = addedTabId;
+    events.push(`Chrome replaced the ${site} tab during the run (a new tab id); the run followed it`);
+  };
+  const onRemoved = (removedTabId) => {
+    if (removedTabId === tabId) gone = true;
+  };
+  chromeApi.tabs.onReplaced?.addListener(onReplaced);
+  chromeApi.tabs.onRemoved?.addListener(onRemoved);
+
+  const reopen = async () => {
+    if (reopened) throw new Error(`the ${site} tab was closed during the run, twice; the run stopped`);
+    reopened = true;
+    const fresh = await chromeApi.tabs.create({ url: sessionUrl, active: false });
+    tabId = fresh.id;
+    gone = false;
+    opened = true; // the run's own tab now, so it is closed at the end
+    await waitForLoad(chromeApi, tabId, loadTimeoutMs, site);
+    await wait(settleMs);
+    events.push(`the ${site} tab was closed during the run, so the run opened its own in the background and carried on`);
+  };
+  const run = async (func, args) => {
     const frames = await chromeApi.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
@@ -117,9 +147,28 @@ export async function withVendorTab(
     });
     return frames && frames[0] ? frames[0].result : undefined;
   };
+  const exec = async (func, args) => {
+    if (gone) await reopen();
+    try {
+      return await run(func, args);
+    } catch (err) {
+      // "No tab with id" means the script never ran, so calling again in a new tab is safe. The
+      // tab can be gone before Chrome's onRemoved event arrives.
+      if (!/No tab with id/i.test(String(err && err.message))) throw err;
+      await reopen();
+      return run(func, args);
+    }
+  };
+  exec.takeEvents = () => {
+    const taken = events;
+    events = [];
+    return taken;
+  };
   try {
     return await fn(exec);
   } finally {
+    chromeApi.tabs.onReplaced?.removeListener(onReplaced);
+    chromeApi.tabs.onRemoved?.removeListener(onRemoved);
     if (opened) {
       try {
         await chromeApi.tabs.remove(tabId);
