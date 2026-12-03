@@ -168,7 +168,11 @@ async def test_a_person_reads_through_the_service_and_only_gets_are_sent(app):
     assert not summary.is_error, summary.content[0].text
     assert list(json.loads(summary.content[0].text))[0] == "freshness"
     assert not history.is_error
-    assert [(m, p) for m, p, _ in FakeApp.seen] == [("GET", "/api/v1/summary"), ("GET", "/api/v1/products?q=cola")]
+    # With no `vendor` named, the sidecar asks for every store.
+    assert [(m, p) for m, p, _ in FakeApp.seen] == [
+        ("GET", "/api/v1/summary?vendor=all"),
+        ("GET", "/api/v1/products?q=cola&vendor=all"),
+    ]
 
 
 @pytest.mark.anyio

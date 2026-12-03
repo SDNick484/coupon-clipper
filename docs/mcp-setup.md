@@ -1,7 +1,8 @@
 # The Coupon Clipper MCP sidecar
 
 `coupon-clipper-mcp` (the Python package in `mcp/`) lets Claude answer "anything good this week?"
-and "how often do I buy oat milk?" from the data the server already holds. It follows the Woodshed
+and "how often do I buy oat milk?" from the data the server already holds, across every store it
+tracks (Safeway, Target, and Lunardi's). It follows the Woodshed
 and Stubs sidecars: the same shared `remote.py` from `mcp-server-shared`, the same Cloudflare Access
 setup, and a tool list instead of an API key as the thing that limits Claude.
 
@@ -19,22 +20,39 @@ What it never does:
 
 | Tool | Answers | Server route |
 |------|---------|--------------|
-| `get_trip_summary()` | One call for a shopping trip: `freshness`, 2 to 5 `top_deals` (product, deal text, current and usual price, times bought, expiry, why), `basket_offers` (threshold, value, expiry), and `counts` (clipped this week, clipped in total, offers available) | `GET /api/v1/summary` |
-| `get_deals(query?, department?, limit=20)` | Ranked deals filtered by words or department, with `freshness` and the `total` that matched | `GET /api/v1/deals?q=&department=&limit=` |
-| `get_clip_activity(days=7)` | Offers clipped, clip failures, and extension runs in the window, with the failure streak | `GET /api/v1/clips?days=` |
-| `get_purchase_history(query)` | Matching products with purchase count, last bought, and usual price | `GET /api/v1/products?q=` |
+| `get_trip_summary(vendor?)` | One call for a shopping trip: the combined `freshness`, 2 to 5 `top_deals` across stores (each tagged with its `vendor`), and one block per store in `stores` (`account_label`, its own `freshness`, `top_deals`, `basket_offers`, `counts`, and Target's `slots`). With `vendor`, just that store's block | `GET /api/v1/summary?vendor=` |
+| `get_deals(query?, department?, limit=20, vendor?)` | Ranked deals filtered by words or department, with `freshness` and the `total` that matched | `GET /api/v1/deals?q=&department=&limit=&vendor=` |
+| `get_clip_activity(days=7, vendor?)` | Offers clipped (or unsaved), clip failures, and extension runs in the window, with each store's failure streak | `GET /api/v1/clips?days=&vendor=` |
+| `get_purchase_history(query, vendor?)` | Matching products with purchase count, last bought, and usual price, per store | `GET /api/v1/products?q=&vendor=` |
 
 The routes and their fields are in [`api.md`](api.md). Prices are integer cents.
 
-**Freshness comes first.** `get_trip_summary` and `get_deals` put `freshness` at the top of the answer,
-and inside it `ok`, `stale`, and `warnings` ahead of the detail. The tool descriptions tell Claude to
-lead with any warning (data older than 7 days, Safeway signed the account out, five or more clip
-failures in a row) before it names a deal. The server returns only data; Claude writes the prose. An
-answer without a `freshness` block is refused rather than passed on.
+**The `vendor` argument.** Every tool takes an optional `vendor`: `safeway`, `target`, or `lunardis`.
+Anything else is refused before a request is sent. Left out, the sidecar asks the server for
+`vendor=all`, so the answer covers every store the server has data for; it never sends a request
+without a `vendor`. That means **the sidecar must be deployed after the server that understands
+`vendor=all`** (the multi-store server change): an older server would refuse it as an unknown vendor.
+Deploy the server first, then restart the sidecar.
 
-Arguments are checked before anything is sent: `limit` is 1 to 100, `days` 1 to 90, a query at most
-100 characters, and `get_purchase_history` needs at least one letter or digit in its query. A refusal
-from the server (for example a bad argument) is passed on with its own message.
+**Freshness comes first, store by store.** `get_trip_summary` and `get_deals` put `freshness` at the
+top of the answer, and inside it `ok`, `stale`, and `warnings` ahead of the detail. For all stores
+this is the combined block: it is `ok` only when every store is, and each warning starts with the
+store it is about. In the all-stores summary each store block also leads with its own `freshness`
+right after its name and account label, so one stale store does not hide the others' state. The tool
+descriptions tell Claude to lead with any warning (data older than 7 days, a store signed the account
+out, five or more clip failures in a row) before it names a deal. The server returns only data;
+Claude writes the prose. An answer without a top-level `freshness` block is refused rather than
+passed on.
+
+**Naming the store.** The descriptions tell Claude to name the store and its account label for each
+deal, for example "on the Target Circle account". At Target it also says that Circle deals beyond the
+saved coupons apply automatically at checkout, so a deal that is not saved can still come off the
+price; Target's `slots` (saved-coupon slots filled and total) is in the summary.
+
+Arguments are checked before anything is sent: `vendor` is one of the three names, `limit` is 1 to
+100, `days` 1 to 90, a query at most 100 characters, and `get_purchase_history` needs at least one
+letter or digit in its query. A refusal from the server (for example a bad argument) is passed on
+with its own message.
 
 Every tool also carries the shared `read` tier. A person signed in through Access may call all of
 them. An Access service token is refused unless its client ID is in `MCP_ALLOWED_SERVICE_TOKENS`, and
