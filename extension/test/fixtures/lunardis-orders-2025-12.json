@@ -1,0 +1,7 @@
+{
+  "year": 2025,
+  "month": 12,
+  "receipts": [
+    { "day": 24, "id": 900000504, "totalAmount": 3.0, "tax": 0.0, "currencySymbol": "$", "numberOfGifts": 0, "numberOfPoints": 3 }
+  ]
+}

@@ -24,12 +24,22 @@ number, branch ID, and receipt IDs, is replaced with a placeholder. Never commit
 - Calls go to `https://appcard.com/baseapi/1.0/...` from an appcard.com page with
   `credentials: "include"`.
 - Coupon calls carry a session token **in the path**: `/baseapi/1.0/token/<session token>/...`.
-  Treat it as a credential: read it in the page (from the web app's own requests or storage;
-  builder to find where the app keeps it), use it there, and never log, store, or send it to the
-  server.
+  Treat it as a credential: read it in the page, use it there, and never log, store, or send it to
+  the server.
 - Some merchant calls carry an `api_key` or `api-key` query parameter, the same for every
   visitor. Read it at runtime; never commit it.
 - `branch_id` is the shopper's home store. Read it from the session; never commit it.
+
+Where an appcard.com page (main world) keeps each value, from the live capture:
+
+| Value | Where |
+|---|---|
+| Merchant ID | The page's own request URLs, `/baseapi/1.0/merchant/<merchantId>/...`. |
+| Path token | `localStorage.getItem(String(merchantId))`: the key is the merchant ID in decimal. Not `localStorage.at`. |
+| API key | The `api_key` or `api-key` query value in the page's own requests. The receipt-list calls send it as an `api-key` header. |
+| `authenticationToken` | A different 36-character token. It lives in IndexedDB, database `ac-cache`, object store `ac-kv`, key `ac:cache:appcard.com:<merchantId>:base`. The value is an object whose `.value` is a JSON string; its `.authenticationToken` is the token. It is sent as the header `x-authentication-token` on the list calls and as the query parameter `authenticationToken` on the detail call. |
+| `branch_id` | The page's own request URLs. |
+| Customer ID | The page's own request URLs, `/baseapi/1.0/customers/<customerId>/loyalty?branch_id=<b>`. Used only for the account fingerprint. |
 
 ## Offers
 
@@ -70,17 +80,45 @@ PUT /baseapi/1.0/token/<t>/offers/<offerId>/activate?source=web_desktop&referrer
 
 ## Receipts
 
-- `https://appcard.com/app/receipts` lists visits by month. The list's own request was not
-  captured (it loaded before the network log started). Builder: capture it on first build.
-- Detail:
+Two list calls, then one detail call per receipt. Without the two headers the list calls answer
+403 `{"errors":[{"title":"Invalid token passed","code":1001,...}]}`.
 
 ```
-GET /baseapi/1.0/merchant/<merchant>/receipts/<receiptId>?authenticationToken=<token>
+GET /baseapi/1.0/merchant/<m>/ordersCount
+    headers: api-key, x-authentication-token
+GET /baseapi/1.0/merchant/<m>/<yyyy>/<mm>/orders?branch_id=<b>        (mm zero-padded)
+    headers: api-key, x-authentication-token
+GET /baseapi/1.0/merchant/<m>/receipts/<id>?authenticationToken=<token>
+    cookies only, no headers
 ```
 
-- The rendered receipt shows the store, date and time, and lines of quantity, description, and
-  price, then subtotal, tax, total, and points earned. No UPCs were visible on the rendered
-  receipt; check the JSON for them before deciding how lines map to products.
+- `ordersCount` returns `{ years: [ { year, months: [ { month, visits } ] } ] }`.
+- A month's `orders` returns
+  `{ year, month, receipts: [ { day, id, totalAmount, tax, currencySymbol, numberOfGifts, numberOfPoints } ] }`.
+  `id` is a number, `totalAmount` and `tax` are dollars as floats.
+- The extension walks the months with visits, newest first, one call each.
+- The detail's top-level keys: `shoppingHistoryItems`, `shoppingHistory`, `branchDetails`,
+  `deviceId`, `isMiniLoyalty`, `isTrackingReceipt`, `merchantId`, `showTax`, `tenders`,
+  `totalCredit`, `totalCreditCash`, `offers`, `gifts`, `uberGifts`, `punched`,
+  `punches_remaining`, `credit_processing`, `isManual`, `manuallyAssociated`, `rewards`,
+  `balance`, `cashBalance`, `unusedCredits`.
+- `shoppingHistoryItems[]`:
+  - `itemAmount` is the integer quantity.
+  - `itemName` and `name` are always equal.
+  - `price` is the line total paid, in dollars. The lines' prices sum exactly to
+    `subTotalAmount`. One line in the capture had a negative price (a return or a discount).
+  - `itemPrice` and `originalPrice` are equal to each other and above `price` on almost every line,
+    so probably a regular price. Unverified, so no regular price is sent.
+  - `id` is an 11-digit number and is **not a UPC**: none of 56 items matched any of 9,191 offer
+    UPCs, with or without a check digit. Receipt lines therefore carry no UPC.
+  - `itemType` is 200 for an item and 209 for a deposit or bag charge. `additionalInfo` is null.
+- `shoppingHistory`: `timestamp` (epoch seconds), `redeem`, `currencyId`, `currencySymbol`,
+  `subTotalAmount`, `tax`, `totalAmount` (equal to the list's `totalAmount`),
+  `merchantTransactionId` (a numeric string), `laneId`.
+- **The timestamp is the store's local wall-clock time encoded as UTC.** Format it in UTC to get
+  the local date and time (this matched the rendered receipt). Do not convert to a zone.
+- `branchDetails` carries the store address and `tenders` carries payment details. Neither is
+  ever sent. `branchDetails.branchId` names the store and is sent as `store_id`.
 
 ## What the extension does with this (`extension/vendors/lunardis.js`)
 
@@ -98,38 +136,32 @@ GET /baseapi/1.0/merchant/<merchant>/receipts/<receiptId>?authenticationToken=<t
   stops Lunardi's for that run and nothing else.
 - **Pacing.** A random 0.3 to 0.8 s before each clip, a random 15 to 25 s pause after every 12,
   and five failures in a row stop clipping.
-- **Where the page's values come from.** The adapter looks in the page's own request URLs
-  first (`performance` resource entries for `/baseapi/` calls: the token in the path, `branch_id`,
-  `api_key` or `api-key`, the merchant in `/merchant/<merchant>/`), then in the page's local and
-  session storage. The values are used inside the page and never returned to the extension. The
-  customer ID is returned for one use, the account fingerprint, which hashes it and drops it.
+- **Receipts.** `listReceipts()` walks `ordersCount` and the months' `orders` (a random 0.3 to
+  0.8 s before each call, newest first); `getReceipt(id)` maps one detail: `receipt_id` is
+  `String(id)`; `purchase_date` and `purchase_time` are the timestamp read in UTC;
+  `final_total_cents` and `tax_cents` are `totalAmount` and `tax` times 100, rounded; `store_id` is
+  `branchDetails.branchId`; each line is `name` (`itemName`), `quantity` (`itemAmount`, or its
+  absolute value, or 1, so a return line is kept), `weight_item` false, and `reduced_total_cents`
+  (`price` times 100). No UPC, regular price, or item `id` is sent, so the server keys each line by
+  its normalized name (`name:` products). Type 209 lines are kept as lines; whether the server
+  treats them as non-products depends on their names (`server/coupon_clipper/nonproduct.py`).
+- **Where the page's values come from.** See the table under "Session and keys". They are used
+  inside the page and never returned to the extension. The customer ID is returned for one use,
+  the account fingerprint, which hashes it and drops it.
 - **Offer mapping.** `program` `appcard`, `program_type` from `offerType`, `value_text` from
   `title` (the server reads the savings out of it; with no title it is built from `saveValue`),
   `brand` and `name` from `brand`, `description` from `details`, `category`, `starts_at` from
   `effectiveDate`, `ends_at` from `expireDate` (local times, a bare date expires at the end of
   its day), `redemption_limit` from `redemptionLimitPerTransaction`, and `upc_list` from `upcList`.
 
-## Still to record (needs the owner, signed in on appcard.com)
+## Still to record
 
-None of this was visible in the capture. Until it is recorded, the code below is unverified.
-
-1. **The receipt-list request.** `listReceipts()` reports no receipts and makes no call, so the
-   receipts step skips cleanly. Capture the request behind `https://appcard.com/app/receipts`
-   (URL, method, and response shape) and write `listReceipts()` from it.
-2. **The receipt JSON.** `getReceipt` and `lunardis-normalize.js` read the shape the rendered
-   receipt implies: an object (or `{ "receipt": {...} }`) with `id`, `dateTime`, `items` (each
-   `quantity`, `description`, `price`, and `upc` if present), `total`, and `tax`, with money in
-   dollars. Record the real field names and whether lines carry UPCs. With no UPC, lines go to
-   the server by name (v2 design 6.2) and offers match them by brand and name words.
-3. **Where the page keeps its values.** Confirm the token, `branch_id`, merchant, `api_key`, and
-   customer ID are found by the lookup above, and where each really lives. If the customer ID
-   is not found, a run saves and clips nothing for this store (it needs the fingerprint).
-4. **How long the session lasts**, and whether the sign-in modal is detected (the check looks
-   for a visible dialog with a phone field or "sign in" text; the real modal was not seen).
-   If the session is short, the fallback is a content script in the lunardis.com iframe (v2
-   design 5.5).
-5. **The already-clipped answer** to a repeated activate (the code treats a failure whose
-   message says "already clipped" or "activated" as success), and whether an activate of an
-   alcohol offer needs anything more.
-
-Record the findings here and finish the receipt code on this branch before merging.
+1. **How long the session lasts.** Scheduled runs will show it: a run that finds the page signed
+   out reports `signed_out`. If it is short, the fallback is a content script in the lunardis.com
+   iframe (v2 design 5.5).
+2. **The sign-in modal check.** It looks for a visible dialog with a phone field or "sign in"
+   text; the real modal was not seen.
+3. **The already-clipped answer** to a repeated activate (a failure whose message says "already
+   clipped" or "activated" is treated as success), and whether an activate of an alcohol offer
+   needs anything more.
+4. **The names of type 209 lines** (deposits, bags), to see whether the non-product rule flags them.
