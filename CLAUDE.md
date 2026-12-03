@@ -9,7 +9,7 @@ Run from the repo root, in the foreground, and fix until all of it passes. CI
 (`.github/workflows/ci.yml`) runs exactly these commands.
 
 ```sh
-python3.12 -m venv .venv                       # once
+python3.12 -m venv .venv                       # once (CI also runs 3.14: python3.14 -m venv .venv314)
 .venv/bin/pip install -e "server[dev]" -e "mcp[dev]"
 .venv/bin/python -m ruff check server mcp
 .venv/bin/python -m ruff format --check server mcp
@@ -75,8 +75,9 @@ change it in the shared repo, then run `python scripts/sync_shared.py --update` 
 
 ## Conventions
 
-- Python 3.12, Flask, SQLite. Money is integer cents in `_cents` columns. Server timestamps
-  are UTC ISO 8601 ending in `Z`; receipt dates and times are store-local.
+- Python 3.12 and 3.14, Flask, SQLite. Code must run on both; CI tests both. Money is integer
+  cents in `_cents` columns. Server timestamps are UTC ISO 8601 ending in `Z`; receipt dates and
+  times are store-local.
 - Tests use the shared fixtures in `server/tests/conftest.py` (`app`, `client`, `db`, `api`,
   `make_jwt`, `build_app`, `make_api`) rather than building their own.
 - Init system is OpenRC and the installer targets Alpine. Never systemd. Any instruction

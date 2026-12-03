@@ -9,6 +9,11 @@ description = "Clips Safeway digital coupons, keeps purchase history, and ranks 
 license = "MIT"
 authors = [{ name = "Nick Andrade" }]
 requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.14",
+]
 dependencies = [
     "flask>=3.0,<4",
     "pyjwt[crypto]>=2.8,<3",
