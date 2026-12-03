@@ -25,6 +25,13 @@ export function isRetryable(err) {
   return err.status >= 500 || [0, 401, 403, 408, 429].includes(err.status);
 }
 
+// A good run is one with status ok or clip_errors, the same rule as the server's freshness
+// (server/coupon_clipper/scoring.py): a few refused clips do not make the data stale, and the
+// next automatic run waits the full interval. failed and signed_out are not good.
+export function isGoodRun(status) {
+  return status === 'ok' || status === 'clip_errors';
+}
+
 function createContext(deps, startedAt) {
   const { settings, server, queue, vendor } = deps;
   const ctx = {
@@ -39,6 +46,8 @@ function createContext(deps, startedAt) {
     stopped: null,
     serverDown: false,
     serverReason: null,
+    serverChecked: false, // true once the lease call has reached (or failed to reach) the server
+    lastStep: null,
     queueDropped: 0,
     startedAt,
     now: deps.now,
@@ -65,6 +74,29 @@ function createContext(deps, startedAt) {
       ctx.serverReason = err && err.message ? err.message : 'server problem';
       if (!ctx.errors.some((e) => e.step === 'server')) ctx.addError('server', ctx.serverReason, { http_status: err && err.status });
     },
+    // Writes the run's progress to state (one storage write): what the popup shows while the run
+    // is going. Called after each step and after each batch of clip events, never per clip. A
+    // failed write must not fail the run.
+    async publish() {
+      try {
+        const queued = await deps.queue.size();
+        await deps.state.update((s) => ({
+          ...s,
+          running: startedAt.toISOString(),
+          signedIn: ctx.session ? ctx.session.signedIn : s.signedIn,
+          server: ctx.serverChecked
+            ? { reachable: !ctx.serverDown, message: ctx.serverReason, checkedAt: deps.now().toISOString(), queued }
+            : s.server,
+          live: {
+            counts: { ...ctx.counts },
+            errors: ctx.errors.slice(-5).map((e) => ({ step: e.step, message: e.message })),
+            lastStep: ctx.lastStep,
+          },
+        }));
+      } catch {
+        // Progress is best effort.
+      }
+    },
     async queueItems(items) {
       const { dropped } = await queue.push(items);
       ctx.queueDropped += dropped;
@@ -88,6 +120,7 @@ function createContext(deps, startedAt) {
         }
         await ctx.queueItems(chunk.map((event) => ({ type: 'clip_event', vendor, machine: ctx.machine, event })));
       }
+      await ctx.publish();
     },
   };
   return ctx;
@@ -154,6 +187,8 @@ async function runSteps(ctx, deps) {
       else if (err instanceof ServerHttpError) ctx.fail('server', `${step.name}: ${err.message}`, { http_status: err.status });
       else ctx.fail(step.name, `${step.name} step failed: ${err && err.message ? err.message : err}`);
     }
+    ctx.lastStep = step.name;
+    await ctx.publish();
   }
 }
 
@@ -173,6 +208,7 @@ export async function performRun(deps) {
   try {
     const lease = await deps.server.acquireLease(ctx.vendor, ctx.machine);
     haveLease = Boolean(lease);
+    ctx.serverChecked = true;
   } catch (err) {
     if (err instanceof LeaseHeldError) {
       // Another machine is running. Skip: no tab, no Safeway calls, no run record.
@@ -183,13 +219,17 @@ export async function performRun(deps) {
       }));
       return { outcome: 'skipped_lease', holder };
     }
+    ctx.serverChecked = true;
     ctx.markServerDown(err);
   }
 
-  await deps.state.update((s) => ({ ...s, running: startedAt.toISOString() }));
+  await ctx.publish(); // marks the run as going, and shows the server's state at once
   let record;
   try {
-    if (haveLease) await flushQueue(ctx, deps);
+    if (haveLease) {
+      await flushQueue(ctx, deps);
+      await ctx.publish();
+    }
     try {
       await deps.withAdapter(async (adapter) => {
         ctx.adapter = adapter;
@@ -224,10 +264,12 @@ export async function performRun(deps) {
   }
 
   const queued = await deps.queue.size();
+  const good = isGoodRun(record.status);
   const endedAtIso = record.ended_at;
   await deps.state.update((s) => ({
     ...s,
     running: null,
+    live: null,
     lastRun: {
       startedAt: record.started_at,
       endedAt: endedAtIso,
@@ -237,8 +279,8 @@ export async function performRun(deps) {
       errors: record.errors.slice(-5).map((e) => ({ step: e.step, message: e.message })),
     },
     lastOutcome: { at: endedAtIso, outcome: record.status, detail: null },
-    lastGoodRunAt: record.status === 'ok' ? endedAtIso : s.lastGoodRunAt,
-    lastGoodMachine: record.status === 'ok' ? ctx.machine : s.lastGoodMachine,
+    lastGoodRunAt: good ? endedAtIso : s.lastGoodRunAt,
+    lastGoodMachine: good ? ctx.machine : s.lastGoodMachine,
     signedIn: ctx.session ? ctx.session.signedIn : s.signedIn,
     server: { reachable: !ctx.serverDown, message: ctx.serverReason, checkedAt: endedAtIso, queued },
     totals: {

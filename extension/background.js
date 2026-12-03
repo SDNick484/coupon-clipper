@@ -104,7 +104,7 @@ async function startRun(trigger) {
     return { started: true };
   } catch (err) {
     console.error('coupon-clipper: run crashed', err);
-    await state.update((s) => ({ ...s, running: null }));
+    await state.update((s) => ({ ...s, running: null, live: null }));
     await recordOutcome('crashed', String(err && err.message ? err.message : err).slice(0, 200));
     return { started: false, reason: 'the run crashed' };
   } finally {
@@ -144,5 +144,5 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // by a worker that was killed mid-run, and restore the badge (it does not survive a restart).
 void ensureAlarm();
 void state
-  .update((s) => ({ ...s, running: null }))
+  .update((s) => ({ ...s, running: null, live: null }))
   .then((s) => setBadge(s.lastRun ? s.lastRun.status : null));
