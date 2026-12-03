@@ -119,7 +119,8 @@ function adapterOn(page, { sleeps = [] } = {}) {
 
 test("Target's entry: the fingerprint is on, it starts disabled, and the cap is 40 receipt details", () => {
   assert.equal(findVendor('target'), target);
-  assert.equal(VENDORS.at(-1), target);
+  // Registered after Safeway (Safeway runs first); later stores are added after it.
+  assert.equal(VENDORS[1], target);
   assert.equal(target.hasAccountId, true);
   assert.equal(target.enabledByDefault, undefined);
   assert.equal(target.origin, 'https://www.target.com');
