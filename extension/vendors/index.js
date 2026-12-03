@@ -26,9 +26,11 @@
 // (lib/fingerprint.js) and never stores, logs, or sends it.
 
 import { safeway } from './safeway.js';
+import { target } from './target.js';
 
 export const VENDORS = Object.freeze([
   safeway,
+  target,
 ]);
 
 export function findVendor(id, vendors = VENDORS) {

@@ -18,7 +18,10 @@
   },
   "permissions": ["alarms", "storage", "scripting", "webRequest"],
   "host_permissions": [
-    "https://www.safeway.com/*"
+    "https://www.safeway.com/*",
+    "https://www.target.com/*",
+    "https://api.target.com/*",
+    "https://redsky.target.com/*"
   ],
   "optional_host_permissions": ["http://*/*", "https://*/*"]
 }

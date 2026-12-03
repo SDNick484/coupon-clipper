@@ -1,0 +1,28 @@
+{
+  "total_orders": 3,
+  "total_pages": 1,
+  "orders": [
+    {
+      "order_number": "990000000001",
+      "placed_date": "2026-11-25T09:00:00-08:00",
+      "summary": { "grand_total": "19.98" },
+      "order_lines": [
+        { "item": { "tcin": "90000004", "description": "Example Tom &amp; Jerry Puzzle&#8482;" }, "original_quantity": 2 },
+        { "item": { "tcin": "90000005", "description": "Example Gift Wrap" }, "original_quantity": 0 }
+      ]
+    },
+    {
+      "order_number": "990000000002",
+      "placed_date": "2026-11-05T09:00:00-08:00",
+      "summary": { "grand_total": "0.00" },
+      "order_lines": [
+        { "item": { "tcin": "90000006", "description": "Example Cancelled Item" }, "original_quantity": 0 }
+      ]
+    },
+    {
+      "order_number": "bad order number",
+      "placed_date": "2026-11-04T09:00:00-08:00",
+      "order_lines": []
+    }
+  ]
+}

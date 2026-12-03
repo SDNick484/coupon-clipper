@@ -54,8 +54,9 @@ export const sessionStep = {
     try {
       session = await ctx.adapter.checkSession();
     } catch (err) {
-      ctx.fail('session', `session check failed: ${describe(err)}`);
-      ctx.stop('session_error');
+      ctx.fail('session', `session check failed: ${describe(err)}`, { http_status: err.status });
+      // A bot check is never answered or retried; the owner is told to look at the site.
+      ctx.stop(isChallengeError(err) ? 'challenge' : 'session_error');
       return;
     }
     ctx.session = session;
@@ -133,9 +134,13 @@ export const receiptsStep = {
   needsServer: true,
   async run(ctx) {
     const known = new Set(await ctx.server.knownReceiptIds(ctx.vendor));
+    const pacing = pacingOf(ctx);
+    // A store that caps receipt details per run (Target's backfill, v2 design 5.4) gets the
+    // known IDs and the cap, so it can stop paging once it has enough new ones.
+    const cap = Number.isInteger(pacing.maxReceiptDetails) && pacing.maxReceiptDetails > 0 ? pacing.maxReceiptDetails : null;
     let headers;
     try {
-      headers = await ctx.adapter.listReceipts();
+      headers = await ctx.adapter.listReceipts({ known, limit: cap });
     } catch (err) {
       ctx.fail('receipts', `listing receipts failed: ${describe(err)}`, { http_status: err.status });
       if (isChallengeError(err)) stopForChallenge(ctx, 'listing receipts');
@@ -152,7 +157,10 @@ export const receiptsStep = {
       wanted.push(header.receipt_id);
     }
 
-    const pacing = pacingOf(ctx);
+    // Newest first (the adapter's order), at most `cap` details per run; the rest wait for a
+    // later run, until the history is caught up.
+    if (cap !== null && wanted.length > cap) wanted.length = cap;
+
     const fetched = [];
     let consecutive = 0;
     let challenged = false;
@@ -193,6 +201,9 @@ export const offersStep = {
     try {
       offers = await ctx.adapter.listOffers();
     } catch (err) {
+      // A store whose offers are not built yet (Target before #43) has nothing to list or clip:
+      // that is not a failure, so its history runs come out ok.
+      if (err && err.notImplemented === true) return;
       ctx.fail('offers', `listing offers failed: ${describe(err)}`, { http_status: err.status });
       return;
     }

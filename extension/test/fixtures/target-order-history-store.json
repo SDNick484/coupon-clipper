@@ -1,0 +1,32 @@
+{
+  "guest_id": "SYNTHETIC-GUEST-0001",
+  "total_orders": 3,
+  "total_pages": 1,
+  "orders": [
+    {
+      "store_receipt_id": "9999-0001-0001-9003",
+      "placed_date": "2026-11-28T10:15:00-08:00",
+      "store_id": "9999",
+      "summary": { "grand_total": "12.41" },
+      "order_lines": [
+        { "item": { "tcin": "90000003", "description": "Example Shampoo 12 oz" }, "original_quantity": 1 }
+      ]
+    },
+    {
+      "store_receipt_id": "9999-0001-0001-9002",
+      "placed_date": "2026-11-21T02:30:00Z",
+      "store_id": "9999",
+      "summary": { "grand_total": "30.76" },
+      "order_lines": [
+        { "item": { "tcin": "90000001", "description": "Example Toy Blocks" }, "original_quantity": 2 }
+      ]
+    },
+    {
+      "store_receipt_id": "9999-0001-0001-9001",
+      "placed_date": "2026-11-10",
+      "store_id": "9999",
+      "summary": { "grand_total": "5.00" },
+      "order_lines": []
+    }
+  ]
+}
