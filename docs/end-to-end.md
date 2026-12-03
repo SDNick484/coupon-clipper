@@ -143,7 +143,9 @@ Leave this tab open, on the coupons page. The run will use it.
    run.
 
 The extension does these calls inside the page, using the page's own cookies. It uses your open
-tab and leaves it open.
+tab and leaves it open, but it first **reloads** that tab (without bringing it to the front), so
+you will see the page reload and the offers load again in the Network tab before the calls above
+start. If the open tab is on another safeway.com page, it is sent to the coupons page instead.
 
 If the run stops early, the next **Run now** continues: it only clips offers that are still
 unclipped.
@@ -175,7 +177,7 @@ What each problem looks like:
 | `receipts: listing receipts failed: unrecognized receipt list response`, or `receipts: receipt list entry N: ...`, or `receipts: receipt <id>: ... unrecognized receipt detail response` or `... no line items ...`, or `... line N: missing or invalid id (UPC)` | The receipt response no longer has the captured shape | Step 7 |
 | `receipts: listing receipts failed: could not find the loyalty number in the page` | The scan of the page's session storage for the Club Card number found nothing | Step 7, "no loyalty number" |
 | `offers: listing offers failed: Safeway's site headers were not seen ...` | The header capture did not work | Step 8 |
-| `offers: listing offers failed: could not find the store in the page` | `abJ4uCoupons` was not in local storage. It is missing on the purchases page, so this happens when the open safeway.com tab is not the coupons page | Open the coupons page in that tab, wait for the offers to appear, **Run now** again. Record that it happened. |
+| `offers: listing offers failed: could not find the store in the page` | `abJ4uCoupons` was not in local storage. It is missing on the purchases page. A reused tab on another page is now sent to the coupons page first, so this should not happen | Open the coupons page in that tab, wait for the offers to appear, **Run now** again. Record that it happened, because the tab handling in step 11 should have prevented it. |
 | `clip: offer <id>: HTTP 4xx` repeated, then `stopped clipping after 5 failures in a row (possible cap or throttling)` | A clip cap or throttle, or a bad request | Record the HTTP status and message of the first failure, and how many clips succeeded first. That is the cap question the design left open. |
 | `clip: ... possibly a challenge; not answered` | Safeway served a page instead of JSON | Step 13 |
 | `session: signed out of safeway.com`, `!` badge | No `SWY_SHOP_TOKEN` in the page (or it has expired) | Step 12 |
@@ -284,8 +286,10 @@ popup showed offers and clips). That is sufficient. To look directly:
 
 **If it did not work** (the popup says the site headers were not seen, and the empty list agrees):
 
-1. Remember the cause that is most likely: the coupons page was loaded **before** the extension
-   was listening. Reload the page, then **Run now**.
+1. Remember the cause that was most likely before the extension started reloading a reused tab:
+   the coupons page was loaded **before** the extension was listening. The run now reloads an
+   open safeway.com tab itself, so if this still happens, record it. Reload the page by hand, then
+   **Run now**.
 2. If it still fails: in the tab's DevTools, Network, find the page's own `companiongalleryoffer`
    request, click it, and under **Request Headers** read the **names** of the headers (not
    the values). Record whether `X-SWY_API_KEY`, `X-IBM-Client-Id`, and `X-IBM-Client-Secret`
@@ -348,6 +352,18 @@ During step 10 the extension had no tab to use, so it had to open one. While the
    Expect `https://www.safeway.com/loyalty/coupons-deals`.
 3. The tab closes itself when the run ends. A tab the run opened is always closed afterwards.
 
+Then test the other half, a tab you already have open. Open
+`https://www.safeway.com/loyalty/coupons-deals` in a tab, switch to a different tab, and click
+**Run now**. Expect:
+
+1. The safeway.com tab reloads in the background (watch its spinner or its tab title), and
+   it does **not** take focus. Your current tab stays in front. If it comes to the front, that is a
+   defect: record it.
+2. The run uses it after the reload and **leaves it open** when it ends.
+3. Repeat with that tab on another safeway.com page (for example the purchases page, under
+   your account). Expect it to be sent to the coupons page instead of just reloaded, again
+   without taking focus, and the run should not report that it could not find the store.
+
 This second run is also the test of whether a fresh tab, given about 4 seconds to settle, has what
 the run needs: the session token global, the store in local storage, and (for the headers) a first
 offer call from the page. If the run reports **signed out**, the site headers were not seen, or
@@ -390,11 +406,11 @@ the run before any Safeway data call:
 
 Then sign in to Safeway again yourself, and click **Run now** once more: expect `ok`.
 
-A second thing to record, because the extension reuses an existing tab without reloading it:
-leave a safeway.com tab open for over an hour (the access token lasts about 45 minutes), then
-click **Run now**. If the popup says signed out while you are still signed in, the extension read
-an expired token out of an old tab. Reloading the tab and running again will clear it. That would
-be a case for reloading an existing tab first.
+A second thing to record: the extension reloads an existing safeway.com tab before using it, so a
+stale token in an old tab should not matter. Leave a safeway.com tab open for over an hour (the
+access token lasts about 45 minutes), then click **Run now**. If the popup still says signed out
+while you are still signed in, the reload did not refresh the token. Record that, and how long
+the tab had been open.
 
 ## 13. Settles 4b: what a challenge looks like
 
@@ -412,12 +428,15 @@ extension reports it, never answers it, and never retries it:
 - **Clipping stops at once** on the first challenge, followed by
   `clip: stopped clipping: the page needs attention (see the error before this one)`. So does a
   `401`.
-- It is not as strict elsewhere. A challenge on the receipt list fails the receipt step. On receipt
-  detail calls, the step stops after 5 failures in a row. The offers step fails once if its listing
-  is challenged, and that skips clipping because there is no offer list. So a run can make up to
-  about six challenged calls (for example 5 receipt details, then 1 more in the offers or clip
-  step) before it gives up, and the later steps are still tried after an earlier one has failed. The run's status is
-  `failed` (or `clip_errors`).
+- **Receipt sync stops the whole run at once** too. A challenge on the receipt list, or on any
+  receipt detail call, ends the run after that one call, followed by
+  `receipts: ...: stopping the run, the page needs attention (a challenge is never answered)`.
+  Receipts fetched before it are still sent to the server. The offers and clip steps do not run.
+  The run's status is `failed`.
+- An ordinary failure on a receipt detail call (a 429 or 500, say) is not a challenge: those
+  still count, and 5 in a row end the receipt step. The later steps are still tried.
+- A challenge on the offer listing fails the offers step once, and that skips clipping because
+  there is no offer list.
 - The tab shows the challenge page. Nothing in the extension clicks, types, or solves it.
 
 If this happens: **do not click Run now again.** In that tab, deal with the page yourself, the way
@@ -426,9 +445,8 @@ hours, and let the next run try. Record the date and time, which call it was, th
 what the page said (a title or a sentence, no account details). If it recurs, the pacing
 (`extension/lib/constants.js`) is the thing to slow down.
 
-The code and the design differ here: the design says a challenge should stop the run. The code
-stops clipping at once and bounds the receipt calls, but does not end the whole run at the first
-challenged call. Record whether you ever see this, and the count of challenged calls.
+Every step now stops on the first challenge, as the design says. Record whether you ever see
+this, and the count of challenged calls (it should be one).
 
 ## 14. Settles 5: do price offers tie to receipt products?
 

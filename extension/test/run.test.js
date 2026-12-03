@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isGoodRun, performRun } from '../lib/run.js';
 import { ServerHttpError } from '../lib/server-client.js';
-import { batchReceipts, receiptsStep, sessionStep } from '../lib/steps.js';
+import { batchReceipts, DEFAULT_STEPS, receiptsStep, sessionStep } from '../lib/steps.js';
 import { progressView } from '../lib/state.js';
 import { shouldRunNow } from '../lib/schedule.js';
 import { RUN_INTERVAL_MS } from '../lib/constants.js';
+import { SafewayChallengeError } from '../vendors/safeway.js';
 import { fakeServer, makeDeps, manyOffers, stubAdapter } from './helpers.js';
 
 test('only unknown receipt IDs are fetched and pushed', async () => {
@@ -234,6 +235,71 @@ test('the receipt stop rule ends the step after five failures in a row', async (
   const result = await performRun(deps);
   assert.equal(adapter.calls.length, 5);
   assert.match(result.record.errors.at(-1).message, /stopped after 5 failures in a row/);
+});
+
+function challengeAdapter({ onList, onDetail }) {
+  const ids = Array.from({ length: 8 }, (_, i) => `aaaa0000000000000000100${i}`);
+  const adapter = {
+    calls: [],
+    checkSession: async () => ({ signedIn: true }),
+    listReceipts: async () => {
+      adapter.calls.push('listReceipts');
+      if (onList) throw onList();
+      return ids.map((receipt_id) => ({ receipt_id, purchase_date: '2026-11-20' }));
+    },
+    getReceipt: async (id) => {
+      adapter.calls.push(id);
+      throw onDetail(id);
+    },
+    listOffers: async () => {
+      adapter.calls.push('listOffers');
+      return [];
+    },
+  };
+  return adapter;
+}
+
+test('a challenged receipt detail call stops the whole run after one call', async () => {
+  const adapter = challengeAdapter({ onDetail: () => new SafewayChallengeError(200) });
+  const { deps } = makeDeps({ adapter, steps: DEFAULT_STEPS });
+  const result = await performRun(deps);
+  assert.deepEqual(adapter.calls, ['listReceipts', 'aaaa00000000000000001000']);
+  assert.equal(result.status, 'failed');
+  const messages = result.record.errors.map((e) => e.message);
+  assert.match(messages[0], /possibly a challenge; not answered/);
+  assert.match(messages.at(-1), /stopping the run.*challenge is never answered/);
+  assert.equal(result.record.errors.filter((e) => e.step === 'receipts').length, 2);
+});
+
+test('receipts fetched before a challenge are still pushed, and the run still stops', async () => {
+  const server = fakeServer();
+  const adapter = stubAdapter({ receiptIds: ['aaaa00000000000000000101', 'aaaa00000000000000000102'] });
+  const real = adapter.getReceipt;
+  adapter.getReceipt = async (id) => {
+    if (id === 'aaaa00000000000000000102') throw new SafewayChallengeError(403);
+    return real(id);
+  };
+  const { deps } = makeDeps({ server, adapter, steps: DEFAULT_STEPS });
+  const result = await performRun(deps);
+  assert.equal(server.receiptsPosted.length, 1);
+  assert.equal(adapter.calls.includes('listOffers'), false);
+  assert.equal(result.status, 'failed');
+});
+
+test('a challenged receipt list also stops the run before any later Safeway call', async () => {
+  const adapter = challengeAdapter({ onList: () => new SafewayChallengeError(200) });
+  const { deps } = makeDeps({ adapter, steps: DEFAULT_STEPS });
+  const result = await performRun(deps);
+  assert.deepEqual(adapter.calls, ['listReceipts']);
+  assert.equal(result.status, 'failed');
+});
+
+test('an ordinary receipt failure is not a challenge: later steps still run and five in a row end the step', async () => {
+  const adapter = challengeAdapter({ onDetail: () => new Error('HTTP 429') });
+  const { deps } = makeDeps({ adapter, steps: DEFAULT_STEPS });
+  await performRun(deps);
+  assert.equal(adapter.calls.filter((c) => c.startsWith('aaaa')).length, 5);
+  assert.equal(adapter.calls.includes('listOffers'), true);
 });
 
 test('receipts go to the server in requests of at most 100', async () => {

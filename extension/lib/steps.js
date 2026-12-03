@@ -7,7 +7,8 @@
 //   ctx.counts.<name> += n        counts that go in the run record
 //   ctx.addError(step, message)   an error that does not fail the run (clip errors, notes)
 //   ctx.fail(step, message)       an error that marks the run failed
-//   ctx.stop(reason)              ends the run after this step ('signed_out', 'session_error')
+//   ctx.stop(reason)              ends the run after this step ('signed_out', 'session_error',
+//                                 'challenge')
 //   ctx.emitClipEvents(events)    sends clip events, or queues them while the server is down
 //   ctx.adapter, ctx.server       the vendor adapter and the server client
 //   ctx.sleep, ctx.random         injected, so pacing is testable with a fake clock
@@ -28,6 +29,7 @@ import {
 } from './constants.js';
 import { pause } from './pacing.js';
 import { ServerHttpError, ServerUnreachableError } from './server-client.js';
+import { SafewayChallengeError } from '../vendors/safeway.js';
 
 function describe(err) {
   return err && err.message ? err.message : String(err);
@@ -96,7 +98,16 @@ async function pushBatch(ctx, batch) {
   }
 }
 
+// A challenge (HTML where JSON was expected) is never answered or retried: the run stops at the
+// first one, from any Safeway call, so no further call is made into it.
+function stopForChallenge(ctx, where) {
+  ctx.fail('receipts', `${where}: stopping the run, the page needs attention (a challenge is never answered)`);
+  ctx.stop('challenge');
+}
+
 // 2. Receipts: list them, fetch detail only for IDs the server does not know, push the new ones.
+// Stop rule: 5 detail failures in a row end the step; a challenge on any Safeway call ends the
+// whole run at once (receipts fetched before it are still pushed, that is the server's call).
 export const receiptsStep = {
   name: 'receipts',
   needsServer: true,
@@ -107,6 +118,7 @@ export const receiptsStep = {
       headers = await ctx.adapter.listReceipts();
     } catch (err) {
       ctx.fail('receipts', `listing receipts failed: ${describe(err)}`, { http_status: err.status });
+      if (err instanceof SafewayChallengeError) stopForChallenge(ctx, 'listing receipts');
       return;
     }
     const warnings = ctx.adapter.takeWarnings ? ctx.adapter.takeWarnings() : [];
@@ -122,6 +134,7 @@ export const receiptsStep = {
 
     const fetched = [];
     let consecutive = 0;
+    let challenged = false;
     for (const [index, id] of wanted.entries()) {
       if (index > 0) await pause(ctx, DETAIL_PAUSE_MS);
       try {
@@ -130,6 +143,10 @@ export const receiptsStep = {
       } catch (err) {
         consecutive += 1;
         ctx.fail('receipts', `receipt ${id}: ${describe(err)}`, { http_status: err.status });
+        if (err instanceof SafewayChallengeError) {
+          challenged = true;
+          break;
+        }
         if (consecutive >= CONSECUTIVE_FAILURE_STOP) {
           ctx.fail('receipts', `stopped after ${CONSECUTIVE_FAILURE_STOP} failures in a row`);
           break;
@@ -137,6 +154,7 @@ export const receiptsStep = {
       }
     }
 
+    if (challenged) stopForChallenge(ctx, 'fetching receipt detail');
     for (const batch of batchReceipts(fetched)) await pushBatch(ctx, batch);
   },
 };
