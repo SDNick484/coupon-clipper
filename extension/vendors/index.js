@@ -35,10 +35,12 @@
 
 import { safeway } from './safeway.js';
 import { target } from './target.js';
+import { lunardis } from './lunardis.js';
 
 export const VENDORS = Object.freeze([
   safeway,
   target,
+  lunardis,
 ]);
 
 export function findVendor(id, vendors = VENDORS) {

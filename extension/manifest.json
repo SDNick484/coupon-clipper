@@ -21,7 +21,8 @@
     "https://www.safeway.com/*",
     "https://www.target.com/*",
     "https://api.target.com/*",
-    "https://redsky.target.com/*"
+    "https://redsky.target.com/*",
+    "https://appcard.com/*"
   ],
   "optional_host_permissions": ["http://*/*", "https://*/*"]
 }

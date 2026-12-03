@@ -14,6 +14,8 @@
 //                                 account fingerprint, a client that sends it)
 //   ctx.site, ctx.vendorName      'safeway.com' and 'Safeway', for messages
 //   ctx.pacing, ctx.clipAllowlist the adapter's (v2 design 5.1)
+//   ctx.adapter.canClip(offer)    optional: a second, per-offer test after the program allowlist
+//                                 (Lunardi's: the offerType allowlist); false means never clipped
 //   ctx.sleep, ctx.random         injected, so pacing is testable with a fake clock
 //   ctx.offers                    the normalized offer list, set by the offers step for clip
 //   ctx.offersPushed              true once the server took this run's offer snapshot
@@ -253,14 +255,16 @@ export function clipAllowlistFor(vendor) {
 
 // The offers the clip step may clip: unclipped, not yet ended, on the vendor's allowlist. Every
 // other program is recorded by the offers step and never clipped. allowlist: the adapter's
-// clipAllowlist, or a vendor id to look it up in the registry.
-export function clipTargets(offers, allowlist, nowMs) {
+// clipAllowlist, or a vendor id to look it up in the registry. canClip(offer), when given, is the
+// adapter's own per-offer test (offerType at Lunardi's) and must also pass.
+export function clipTargets(offers, allowlist, nowMs, canClip = null) {
   const allowed = new Set(Array.isArray(allowlist) ? allowlist : clipAllowlistFor(allowlist));
   const seen = new Set();
   return (offers || []).filter((offer) => {
     if (!offer || offer.status !== 'unclipped' || !allowed.has(offer.program)) return false;
     if (offer.auto_applied === true) return false; // applies at checkout on its own (Target)
     if (offer.ends_at && Date.parse(offer.ends_at) <= nowMs) return false;
+    if (typeof canClip === 'function' && !canClip(offer)) return false;
     if (seen.has(offer.offer_id)) return false;
     seen.add(offer.offer_id);
     return true;
@@ -297,7 +301,8 @@ export const clipStep = {
     }
     const pacing = pacingOf(ctx);
     const allowlist = Array.isArray(ctx.clipAllowlist) ? ctx.clipAllowlist : ctx.vendor;
-    const targets = clipTargets(ctx.offers, allowlist, ctx.now().getTime());
+    const canClip = ctx.adapter && typeof ctx.adapter.canClip === 'function' ? (o) => ctx.adapter.canClip(o) : null;
+    const targets = clipTargets(ctx.offers, allowlist, ctx.now().getTime(), canClip);
     let pending = [];
     const flush = async () => {
       if (pending.length === 0) return;
