@@ -1,6 +1,95 @@
 {
-  "transactionId": "900000000102",
-  "items": [
-    {"upc": "000000002002", "name": "Item name not found", "quantity": 1, "weightItem": false, "regularPrice": "4.50", "discount": "0.00", "reducedPrice": "4.50"}
+  "receipts": [
+    {
+      "posDateTime": "2026-11-27T10:05:00",
+      "dateString": "Nov 27, 2026",
+      "timeString": "10:05 AM",
+      "storeId": "9999",
+      "storeName": "Example Store 9999",
+      "banner": "safeway",
+      "address": {
+        "line1": "1 Example Way",
+        "line2": "",
+        "city": "Exampleville",
+        "state": "XX",
+        "zipcode": "00000",
+        "country": "US"
+      },
+      "phone": "555-0100",
+      "workStationId": "98",
+      "operatorId": "998",
+      "transactionCount": 102,
+      "transactionId": "000000000000000000000000102",
+      "barCode": "00000000000000000000102",
+      "regularPriceTotal": "7.49",
+      "discountTotal": "0.80",
+      "reducedPriceTotal": "6.69",
+      "returnsTotal": "0.00",
+      "finalTotal": "7.11",
+      "tax": { "taxableAmount": "4.50", "amount": "0.42", "percent": "9.25" },
+      "taxAmount": 42,
+      "loyalty": {
+        "id": "00000000099",
+        "discountTotal": "0.80",
+        "pointsAwarded": 7,
+        "programId": "EXAMPLE",
+        "accountId": "example-account-0001"
+      },
+      "clubcard": "00000000099",
+      "hhid": "00000000098",
+      "tenders": [{ "type": "Credit", "amount": "7.11", "last4CardNumber": "0000" }],
+      "paymentType": "Credit/Debit",
+      "last4CardNumber": "0000",
+      "basketDiscounts": [
+        { "name": "Example Basket Offer", "amount": "0.50", "typeCode": "99", "category": "Calculated" }
+      ],
+      "discountTotals": [
+        { "category": "Savings", "amount": "0.30" },
+        { "category": "Calculated", "amount": "0.50" }
+      ],
+      "itemCount": 2,
+      "firstThreeBpn": ["100000004"],
+      "includesFuel": false,
+      "includesReturn": false,
+      "emailingEnabled": true,
+      "savedAt": "2026-11-27T10:06:00.000Z",
+      "items": [
+        {
+          "lineItemType": "Sale",
+          "id": "0000002002",
+          "name": "Item name not found",
+          "department": "Grocery",
+          "quantity": 1,
+          "weightItem": false,
+          "isFuel": false,
+          "regularPrice": "4.50",
+          "discount": "0.00",
+          "reducedPrice": "4.50",
+          "regularPriceTotal": "4.50",
+          "discountTotal": "0.00",
+          "reducedPriceTotal": "4.50",
+          "discounts": [],
+          "discountTotals": []
+        },
+        {
+          "lineItemType": "Sale",
+          "id": "00000002003",
+          "bpn": "100000004",
+          "name": "Example Sparkling Water",
+          "department": "Beverages",
+          "quantity": 1,
+          "weightItem": false,
+          "isFuel": false,
+          "regularPrice": "2.99",
+          "discount": "0.30",
+          "reducedPrice": "2.69",
+          "regularPriceTotal": "2.99",
+          "discountTotal": "0.30",
+          "reducedPriceTotal": "2.69",
+          "discounts": [{ "code": "9001", "amount": "0.30", "category": "Savings" }],
+          "discountTotals": [{ "category": "Savings", "amount": "0.30" }]
+        }
+      ]
+    }
   ]
 }

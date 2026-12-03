@@ -9,6 +9,7 @@ import {
   pageFetchJson,
   pageReadSession,
 } from '../vendors/safeway.js';
+import { parseClipResponse } from '../vendors/safeway-normalize.js';
 import { fixture } from './helpers.js';
 
 const NOW = Date.parse('2026-12-02T18:00:00Z');
@@ -50,7 +51,7 @@ test('session: a malformed loyalty number or store ID is dropped, not forwarded'
   assert.equal(session.signedIn, true);
 });
 
-test('listReceipts posts the documented instore body from the page, with the token added there', async () => {
+test('listReceipts posts the captured instore body (with the banner) from the page, with the token added there', async () => {
   const { adapter, calls } = adapterWith((func) =>
     func === pageReadSession ? goodSession : { ok: true, status: 200, json: fixture('receipt-list.json') },
   );
@@ -62,10 +63,10 @@ test('listReceipts posts the documented instore body from the page, with the tok
   assert.deepEqual(request.args[0], {
     url: '/order-account/api/instore',
     method: 'POST',
-    body: { params: { clubcard: '1234567890', 'client-section': 'purchase' } },
+    body: { params: { clubcard: '1234567890', 'client-section': 'purchase' }, banner: 'safeway' },
     tokenInBody: true,
   });
-  // The token itself is never an argument: the page reads it from its own cookie.
+  // The token itself is never an argument: the page reads it from its own globals.
   assert.doesNotMatch(JSON.stringify(request.args), /SWY_SSO_TOKEN|eyJ/);
 });
 
@@ -77,17 +78,19 @@ test('getReceipt sends the receipt ID and banner, then normalizes the detail wit
   });
   await adapter.checkSession();
   await adapter.listReceipts();
-  const receipt = await adapter.getReceipt('900000000101');
+  const receipt = await adapter.getReceipt('aaaa00000000000000000101');
+  assert.equal(receipt.receipt_id, 'aaaa00000000000000000101');
   assert.equal(receipt.purchase_time, '18:57');
-  assert.equal(receipt.line_items.length, 2);
+  assert.equal(receipt.store_id, '9999');
+  assert.equal(receipt.line_items.length, 3);
   assert.deepEqual(calls.at(-1).args[0].body, {
-    params: { clubcard: '1234567890', id: '900000000101' },
+    params: { clubcard: '1234567890', id: 'aaaa00000000000000000101' },
     banner: 'safeway',
   });
 });
 
 test('unusable list entries are skipped and reported as warnings', async () => {
-  const list = { receipts: [{ transactionId: 'bad id', date: '2026-11-20' }, ...fixture('receipt-list.json').receipts] };
+  const list = { receipts: [{ _id: 'bad id', posDateTime: '2026-11-20T18:57:00.000Z' }, ...fixture('receipt-list.json').receipts] };
   const { adapter } = adapterWith((func) =>
     func === pageReadSession ? goodSession : { ok: true, status: 200, json: list },
   );
@@ -95,6 +98,14 @@ test('unusable list entries are skipped and reported as warnings', async () => {
   assert.equal((await adapter.listReceipts()).length, 3);
   assert.equal(adapter.takeWarnings().length, 1);
   assert.deepEqual(adapter.takeWarnings(), []);
+});
+
+test('a list response without the receipts wrapper is refused, not guessed at', async () => {
+  for (const json of [[], { orders: [] }, { data: [] }, { receipts: {} }]) {
+    const { adapter } = adapterWith((func) => (func === pageReadSession ? goodSession : { ok: true, status: 200, json }));
+    await adapter.checkSession();
+    await assert.rejects(adapter.listReceipts(), /unrecognized receipt list response/);
+  }
 });
 
 test('an HTTP error or a non-JSON page (a possible challenge) is an error, never answered', async () => {
@@ -220,6 +231,62 @@ test('an already-clipped answer counts as success', async () => {
   assert.deepEqual(await asError.adapter.clip({ offer_id: '1000001', program: 'MF' }), { ok: true, alreadyClipped: true });
 });
 
+// The already-clipped answer as captured (2026-12-02), with synthetic IDs.
+function duplicateItem(clipType, offerId, extra = {}) {
+  return {
+    clipType,
+    itemId: offerId,
+    itemType: 'PD',
+    status: 0,
+    clipId: '999',
+    faultCode: { code: 'EMJOC4007E', description: 'Duplicate, item already clipped' },
+    checked: false,
+    errorMsg: 'Duplicate, item already clipped',
+    errorCd: 'EMJOC4007E',
+    ...extra,
+  };
+}
+
+test('the captured already-clipped answer (HTTP 200, status 0, EMJOC4007E) counts as success', async () => {
+  const { adapter } = await signedInAdapter(() => ({
+    ok: true,
+    status: 200,
+    json: { items: [duplicateItem('C', '123456'), duplicateItem('L', '123456')] },
+  }));
+  assert.deepEqual(await adapter.clip({ offer_id: '123456', program: 'PD' }), { ok: true, alreadyClipped: true });
+});
+
+test('already clipped is matched on the code alone, and on the wording alone as a fallback', () => {
+  const codeOnly = (where) => {
+    const item = duplicateItem('C', '123456', { errorMsg: 'Something else', faultCode: { code: 'X', description: 'Something else' } });
+    if (where === 'faultCode') {
+      delete item.errorCd;
+      item.faultCode.code = 'EMJOC4007E';
+    }
+    return { items: [item, duplicateItem('L', '123456')] };
+  };
+  assert.deepEqual(parseClipResponse(codeOnly('errorCd'), '123456'), { ok: true, alreadyClipped: true });
+  assert.deepEqual(parseClipResponse(codeOnly('faultCode'), '123456'), { ok: true, alreadyClipped: true });
+
+  const wordsOnly = duplicateItem('C', '123456', { errorCd: 'OTHER', faultCode: { code: 'OTHER', description: 'Offer already clipped' } });
+  delete wordsOnly.errorMsg;
+  assert.deepEqual(parseClipResponse({ items: [wordsOnly] }, '123456'), { ok: true, alreadyClipped: true });
+
+  // Another code and other words are a failure, with the message for the run record.
+  const other = duplicateItem('C', '123456', {
+    errorCd: 'EMJOC9999E',
+    errorMsg: 'Offer not available',
+    faultCode: { code: 'EMJOC9999E', description: 'Offer not available' },
+  });
+  const result = parseClipResponse({ items: [other, duplicateItem('L', '123456')] }, '123456');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Offer not available/);
+
+  // The list item alone saying "duplicate" does not make a failed clip a success.
+  const listOnly = parseClipResponse({ items: [{ ...other }, duplicateItem('L', '123456')] }, '123456');
+  assert.equal(listOnly.ok, false);
+});
+
 test('clip refuses a program off the allowlist without making any call', async () => {
   const { adapter, calls } = await signedInAdapter(() => clipReply('1000006', 'GR'));
   for (const program of ['GR', 'REWARDS', '', undefined]) {
@@ -268,24 +335,83 @@ test('the in-page functions are self-contained, since they are serialized into t
     const rebuilt = new Function(`return (${fn.toString()})`)();
     assert.equal(typeof rebuilt, 'function');
   }
-  const cookieJar = 'SWY_SSO_TOKEN=a.b.c; other=1';
-  const fake = {
-    document: { cookie: cookieJar },
+});
+
+// A synthetic JWT whose payload has the given claims. Nothing real.
+function fakeJwt(claims) {
+  const part = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  return `${part({ alg: 'none' })}.${part(claims)}.c2lnbmF0dXJl`;
+}
+
+// Runs pageReadSession from its source text alone, with a fake page around it. `win` is the
+// page's window (its globals); omit it to model a page without them.
+function readInFakePage({ win, cookie = 'other=1' } = {}) {
+  const page = {
+    document: { cookie },
     localStorage: { getItem: () => JSON.stringify({ storeId: '9999' }) },
-    sessionStorage: { length: 1, key: () => 'clubCardNumber', getItem: () => '1234567890' },
+    sessionStorage: { length: 1, key: () => 'com.adobe.reactor.dataElements.user: clubCardNumber', getItem: () => '"1234567890"' },
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),
   };
-  const run = new Function('document', 'localStorage', 'sessionStorage', 'atob', `return (${pageReadSession.toString()})()`);
-  const raw = run(fake.document, fake.localStorage, fake.sessionStorage, fake.atob);
+  const params = ['document', 'localStorage', 'sessionStorage', 'atob'];
+  const values = [page.document, page.localStorage, page.sessionStorage, page.atob];
+  if (win !== undefined) {
+    params.push('window');
+    values.push(win);
+  }
+  return new Function(...params, `return (${pageReadSession.toString()})()`)(...values);
+}
+
+test('in the page: the session token is the SWY_SHOP_TOKEN global, with its exp read from the JWT', () => {
+  const exp = Math.floor(NOW / 1000) + 600;
+  const raw = readInFakePage({ win: { AB: { userInfo: { SWY_SHOP_TOKEN: fakeJwt({ exp }) } } } });
+  assert.equal(raw.ok, true);
   assert.equal(raw.hasToken, true);
+  assert.equal(raw.expiresAtMs, exp * 1000);
   assert.equal(raw.storeId, '9999');
   assert.equal(raw.loyaltyId, '1234567890');
-  assert.equal(raw.expiresAtMs, null);
-  assert.equal('token' in raw, false);
+  // The token is never returned to the extension.
+  assert.deepEqual(Object.keys(raw).sort(), ['expiresAtMs', 'hasToken', 'loyaltyId', 'ok', 'storeId']);
+  assert.doesNotMatch(JSON.stringify(raw), /eyJ/);
+  assert.deepEqual(normalizeSession(raw, NOW), { signedIn: true, storeId: '9999', loyaltyId: '1234567890' });
+});
+
+test('in the page: the token falls back to the user-session service global, then the cookie', () => {
+  const exp = Math.floor(NOW / 1000) + 600;
+  const service = { userInfoServiceRefAL: { service: { _userSession: { SWY_SHOP_TOKEN: fakeJwt({ exp }) } } } };
+  const fromService = readInFakePage({ win: { AB: { userInfo: {} }, ...service } });
+  assert.equal(fromService.hasToken, true);
+  assert.equal(fromService.expiresAtMs, exp * 1000);
+
+  const fromCookie = readInFakePage({ win: {}, cookie: `other=1; SWY_SSO_TOKEN=${fakeJwt({ exp })}` });
+  assert.equal(fromCookie.hasToken, true);
+  assert.equal(fromCookie.expiresAtMs, exp * 1000);
+
+  // A token that is not a JWT still counts; its expiry is unknown.
+  const opaque = readInFakePage({ win: { AB: { userInfo: { SWY_SHOP_TOKEN: 'a.b.c' } } } });
+  assert.equal(opaque.hasToken, true);
+  assert.equal(opaque.expiresAtMs, null);
+});
+
+test('in the page: no global and no cookie (or an expired token) reads as signed out', () => {
+  const signedOut = { signedIn: false, storeId: null, loyaltyId: null };
+  for (const win of [undefined, {}, { AB: {} }, { AB: { userInfo: { SWY_SHOP_TOKEN: '' } } }, { AB: { userInfo: { SWY_SHOP_TOKEN: 42 } } }]) {
+    const raw = readInFakePage({ win });
+    assert.equal(raw.ok, true, JSON.stringify(win));
+    assert.equal(raw.hasToken, false, JSON.stringify(win));
+    assert.deepEqual(normalizeSession(raw, NOW), signedOut);
+  }
+  // A getter that throws (a page in the middle of loading) is not an error either.
+  const throwing = { get AB() { throw new Error('not ready'); } };
+  assert.equal(readInFakePage({ win: throwing }).hasToken, false);
+
+  const expired = readInFakePage({ win: { AB: { userInfo: { SWY_SHOP_TOKEN: fakeJwt({ exp: Math.floor(NOW / 1000) - 1 }) } } } });
+  assert.deepEqual(normalizeSession(expired, NOW), signedOut);
 });
 
 // Runs pageFetchJson from its source text alone, with a fake page around it.
-function inFakePage({ cookie = 'SWY_SSO_TOKEN=eyJ.synthetic%2Etoken; other=1', respond }) {
+const PAGE_WINDOW = { AB: { userInfo: { SWY_SHOP_TOKEN: 'eyJ.synthetic.token' } } };
+
+function inFakePage({ win = PAGE_WINDOW, cookie = 'other=1', respond }) {
   const sent = [];
   const fetch = async (url, init) => {
     sent.push({ url, init });
@@ -298,7 +424,8 @@ function inFakePage({ cookie = 'SWY_SSO_TOKEN=eyJ.synthetic%2Etoken; other=1', r
     };
   };
   const crypto = { randomUUID: () => '00000000-0000-4000-8000-000000000000' };
-  const run = new Function('document', 'fetch', 'crypto', `return (${pageFetchJson.toString()})`)(
+  const run = new Function('window', 'document', 'fetch', 'crypto', `return (${pageFetchJson.toString()})`)(
+    win,
     { cookie },
     fetch,
     crypto,
@@ -321,11 +448,37 @@ test('in the page: site headers as given, the token in both token headers, a cor
   assert.equal(page.sent[0].init.credentials, 'include');
 });
 
-test('in the page: no token cookie means no call at all', async () => {
-  const page = inFakePage({ cookie: 'other=1', respond: () => ({}) });
-  const result = await page.run({ url: '/abs/x', tokenHeaders: true });
-  assert.deepEqual(result, { ok: false, status: 0, error: 'no session token' });
-  assert.equal(page.sent.length, 0);
+test('in the page: no token global and no cookie means no call at all', async () => {
+  for (const win of [{}, { AB: { userInfo: { SWY_SHOP_TOKEN: '' } } }]) {
+    const page = inFakePage({ win, respond: () => ({}) });
+    for (const req of [{ url: '/abs/x', tokenHeaders: true }, { url: '/x', method: 'POST', body: {}, tokenInBody: true }]) {
+      assert.deepEqual(await page.run(req), { ok: false, status: 0, error: 'no session token' });
+    }
+    assert.equal(page.sent.length, 0);
+  }
+});
+
+test('in the page: the instore body gets the SWY_SHOP_TOKEN as token, beside params and banner', async () => {
+  const page = inFakePage({ respond: () => ({ body: '{"receipts":[]}' }) });
+  const body = { params: { clubcard: '1234567890', 'client-section': 'purchase' }, banner: 'safeway' };
+  const result = await page.run({ url: '/order-account/api/instore', method: 'POST', body, tokenInBody: true });
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(page.sent[0].init.body), { ...body, token: 'eyJ.synthetic.token' });
+  assert.equal(page.sent[0].init.headers['Content-Type'], 'application/json');
+  assert.equal('SWY_SSO_TOKEN' in page.sent[0].init.headers, false);
+  // The caller's body is not changed.
+  assert.equal('token' in body, false);
+});
+
+test('in the page: the second global, then the SWY_SSO_TOKEN cookie, are used when the first is missing', async () => {
+  const service = { userInfoServiceRefAL: { service: { _userSession: { SWY_SHOP_TOKEN: 'eyJ.from.service' } } } };
+  const fromService = inFakePage({ win: service, respond: () => ({}) });
+  await fromService.run({ url: '/abs/x', tokenHeaders: true });
+  assert.equal(fromService.sent[0].init.headers.SWY_SSO_TOKEN, 'eyJ.from.service');
+
+  const fromCookie = inFakePage({ win: {}, cookie: 'SWY_SSO_TOKEN=eyJ.synthetic%2Ecookie; other=1', respond: () => ({}) });
+  await fromCookie.run({ url: '/abs/x', tokenHeaders: true });
+  assert.equal(fromCookie.sent[0].init.headers.SWY_SSO_TOKEN, 'eyJ.synthetic.cookie');
 });
 
 test('in the page: a failed call returns only a short masked message, never its body', async () => {

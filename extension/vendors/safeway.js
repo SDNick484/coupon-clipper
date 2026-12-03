@@ -10,8 +10,12 @@
 // pageFetchJson below. They are serialized when injected, so they must stay self-contained:
 // no imports and no references to anything outside their own body.
 //
-// The access token stays in the page: pageFetchJson reads it from the cookie and adds it to the
-// request body or headers there. Nothing secret is returned to the extension, logged, or sent
+// The access token stays in the page: pageFetchJson reads it there and adds it to the request
+// body or headers there. The live capture (docs/safeway-api.md "Session and auth") found no
+// SWY_SSO_TOKEN in document.cookie: the page keeps its token in the main-world global
+// window.AB.userInfo.SWY_SHOP_TOKEN, with a copy at
+// window.userInfoServiceRefAL.service._userSession.SWY_SHOP_TOKEN. Both in-page functions read
+// those in that order and fall back to the SWY_SSO_TOKEN cookie. Nothing secret is returned to the extension, logged, or sent
 // to the server. The loyalty (Club Card) number is held in memory for the run and is never
 // forwarded. The fixed site headers (API key, client ID and secret) come from `siteHeaders()`,
 // which reads them from the page's own traffic (lib/site-headers.js); they are never committed.
@@ -21,10 +25,10 @@
 // calls the Rewards or points-redemption pages. The only Safeway paths it uses are the ones
 // named below.
 //
-// UNVERIFIED against the real site: the session-storage scan for the Club Card number, the
-// receipt response field names (see safeway-normalize.js), the in-page call path, how the site
-// reports an already-clipped offer, and the site header capture. Nothing here was run against
-// safeway.com.
+// Captured on the real site (2026-12-02): the token's location, the Club Card session-storage
+// key, the instore request bodies, the receipt response shapes, and the already-clipped answer
+// (see safeway-normalize.js). UNVERIFIED: a full run of this module against safeway.com, the
+// site header capture, and whether a signed-out page still carries a (guest) SWY_SHOP_TOKEN.
 
 import { CLIP_ALLOWLIST } from '../lib/constants.js';
 import {
@@ -32,10 +36,9 @@ import {
   cleanId,
   isAlreadyClippedMessage,
   normalizeOfferList,
-  normalizeReceipt,
+  normalizeReceiptDetail,
   normalizeReceiptHeader,
   parseClipResponse,
-  pick,
   safeMessage,
 } from './safeway-normalize.js';
 
@@ -84,12 +87,31 @@ export class SafewaySetupError extends Error {
 
 export function pageReadSession() {
   try {
-    const jar = {};
-    for (const part of document.cookie.split(';')) {
-      const at = part.indexOf('=');
-      if (at > 0) jar[part.slice(0, at).trim()] = part.slice(at + 1).trim();
-    }
-    const token = jar.SWY_SSO_TOKEN ? decodeURIComponent(jar.SWY_SSO_TOKEN) : '';
+    // The token, in the order the capture found it: the page's globals, then the cookie. Kept
+    // in this function's body (not shared with pageFetchJson) because both are serialized.
+    const readToken = () => {
+      const paths = [
+        ['AB', 'userInfo', 'SWY_SHOP_TOKEN'],
+        ['userInfoServiceRefAL', 'service', '_userSession', 'SWY_SHOP_TOKEN'],
+      ];
+      for (const path of paths) {
+        try {
+          let value = window;
+          for (const key of path) value = value == null ? undefined : value[key];
+          if (typeof value === 'string' && value.trim() !== '') return value.trim();
+        } catch {
+          // No such global on this page: try the next place.
+        }
+      }
+      try {
+        const found = document.cookie.match(/(?:^|;\s*)SWY_SSO_TOKEN=([^;]*)/);
+        if (found && found[1] !== '') return decodeURIComponent(found[1]);
+      } catch {
+        // No readable cookie.
+      }
+      return '';
+    };
+    const token = readToken();
     let expiresAtMs = null;
     if (token) {
       try {
@@ -127,9 +149,10 @@ export function pageReadSession() {
 
 // req: { url, method, body, tokenInBody, headers, tokenHeaders }. Same-origin fetch with the
 // page's cookies. `headers` are added as given (the fixed site headers). With tokenInBody the
-// access token goes in the body; with tokenHeaders it goes in the SWY_SSO_TOKEN and
+// access token goes in the body as `token`; with tokenHeaders it goes in the SWY_SSO_TOKEN and
 // X-swyConsumerDirectoryPro headers, plus a fresh x-swy-correlation-id. Either way the token is
-// read from the page's cookie here and never leaves the page.
+// read here (the page's SWY_SHOP_TOKEN global, else the SWY_SSO_TOKEN cookie) and never leaves
+// the page. Without a token no call is made: an empty token gets a 422 from the instore call.
 //
 // Returns { ok, status, json, notJson, html, message, error }. Never returns the body of a
 // failed call, since it may carry account details: only a short message picked out of it, with
@@ -144,9 +167,32 @@ export async function pageFetchJson(req) {
     for (const [name, value] of Object.entries(req.headers || {})) init.headers[name] = String(value);
     let token = null;
     if (req.tokenInBody || req.tokenHeaders) {
-      const found = document.cookie.match(/(?:^|;\s*)SWY_SSO_TOKEN=([^;]*)/);
-      if (!found) return { ok: false, status: 0, error: 'no session token' };
-      token = decodeURIComponent(found[1]);
+      // Same lookup as pageReadSession (duplicated because both are serialized on their own).
+      const paths = [
+        ['AB', 'userInfo', 'SWY_SHOP_TOKEN'],
+        ['userInfoServiceRefAL', 'service', '_userSession', 'SWY_SHOP_TOKEN'],
+      ];
+      for (const path of paths) {
+        try {
+          let value = window;
+          for (const key of path) value = value == null ? undefined : value[key];
+          if (typeof value === 'string' && value.trim() !== '') {
+            token = value.trim();
+            break;
+          }
+        } catch {
+          // No such global on this page: try the next place.
+        }
+      }
+      if (token === null) {
+        try {
+          const found = document.cookie.match(/(?:^|;\s*)SWY_SSO_TOKEN=([^;]*)/);
+          if (found && found[1] !== '') token = decodeURIComponent(found[1]);
+        } catch {
+          token = null;
+        }
+      }
+      if (!token) return { ok: false, status: 0, error: 'no session token' };
     }
     if (req.tokenHeaders) {
       init.headers.SWY_SSO_TOKEN = token;
@@ -191,10 +237,9 @@ export async function pageFetchJson(req) {
 
 // ---- Runs in the extension ------------------------------------------------------------
 
-// Reads the list out of whichever wrapper the response uses.
+// The list response is {"receipts": [...]} (docs/safeway-api.md "Receipts").
 function receiptListFrom(json) {
-  if (Array.isArray(json)) return json;
-  const list = pick(json, 'receipts', 'orders', 'transactions', 'data', 'items');
+  const list = json && typeof json === 'object' ? json.receipts : undefined;
   if (Array.isArray(list)) return list;
   throw new NormalizeError('unrecognized receipt list response');
 }
@@ -278,7 +323,8 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
       const json = await call({
         url: INSTORE_PATH,
         method: 'POST',
-        body: { params: { clubcard: requireLoyaltyId(), 'client-section': 'purchase' } },
+        // The page sends the banner on the list call too.
+        body: { params: { clubcard: requireLoyaltyId(), 'client-section': 'purchase' }, banner: BANNER },
         tokenInBody: true,
       });
       const headers = [];
@@ -310,7 +356,7 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
         body: { params: { clubcard: requireLoyaltyId(), id }, banner: BANNER },
         tokenInBody: true,
       });
-      return normalizeReceipt(json, listed.get(id) || { receipt_id: id });
+      return normalizeReceiptDetail(json, listed.get(id) || { receipt_id: id });
     },
 
     // The whole offer gallery, normalized to the offers payload in docs/api.md. Offers that

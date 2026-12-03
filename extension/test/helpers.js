@@ -9,7 +9,7 @@ import {
   ServerHttpError,
   ServerUnreachableError,
 } from '../lib/server-client.js';
-import { normalizeOfferList, normalizeReceipt, normalizeReceiptHeader } from '../vendors/safeway-normalize.js';
+import { normalizeOfferList, normalizeReceiptDetail, normalizeReceiptHeader } from '../vendors/safeway-normalize.js';
 
 export function fixture(name) {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -102,10 +102,16 @@ export function fakeServer({ known = [], down = false, leaseHeldBy = null, price
 }
 
 function defaultDetails(id) {
-  if (id === '900000000101') return fixture('receipt-detail-101.json');
-  if (id === '900000000102') return fixture('receipt-detail-102.json');
+  if (id === 'aaaa00000000000000000101') return fixture('receipt-detail-101.json');
+  if (id === 'aaaa00000000000000000102') return fixture('receipt-detail-102.json');
   return {
-    items: [{ upc: '000000003003', name: `Example item for ${id}`, quantity: 1, weightItem: false }],
+    receipts: [{
+      posDateTime: '2026-12-01T00:05:00',
+      dateString: 'Dec 1, 2026',
+      timeString: '12:05 AM',
+      storeId: '9999',
+      items: [{ id: '00000003003', name: `Example item for ${id}`, quantity: 1, weightItem: false }],
+    }],
   };
 }
 
@@ -153,7 +159,7 @@ export function stubAdapter({
       if (failFor.includes(id)) throw new Error('HTTP 500');
       const header = headers.find((h) => h.receipt_id === id);
       const raw = details(id);
-      return normalizeReceipt(raw, header);
+      return normalizeReceiptDetail(raw, header);
     },
     async listOffers() {
       adapter.calls.push('listOffers');
