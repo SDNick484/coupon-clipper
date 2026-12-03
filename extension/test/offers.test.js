@@ -13,7 +13,15 @@ import {
 } from '../vendors/safeway-normalize.js';
 import { fixture } from './helpers.js';
 
-test('a gallery offer becomes the server offer shape, and the raw fields are dropped', () => {
+test('a gallery offer becomes the server offer shape, and the raw fields are dropped', (t) => {
+  // ends_at is the end of the end date's day in the local zone (see test/end-dates.test.js), so
+  // the zone is pinned here.
+  const zone = process.env.TZ;
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+  process.env.TZ = 'UTC';
   const { offers, warnings } = normalizeOfferList(fixture('offer-list.json'));
   assert.deepEqual(warnings, []);
   assert.deepEqual(offers[0], {
@@ -28,7 +36,7 @@ test('a gallery offer becomes the server offer shape, and the raw fields are dro
     category: 'Beverages',
     value_text: '$1.00 OFF',
     starts_at: '2025-11-01T00:00:00.000Z',
-    ends_at: '2026-12-31T23:59:59.000Z',
+    ends_at: '2026-12-31T23:59:59.999Z',
   });
   const allowed = new Set([
     'offer_id', 'program', 'program_type', 'promo_type', 'promo_subtype', 'name', 'brand',

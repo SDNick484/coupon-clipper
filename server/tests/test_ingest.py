@@ -589,6 +589,26 @@ def test_offer_past_its_end_is_expired(api, db, clock):
     assert stored_offers(db)["1000001"]["status"] == "expired"
 
 
+def test_snapshot_that_moves_an_expired_offers_end_into_the_future_brings_it_back(api, db, clock):
+    # The extension's end dates used to be the raw 19:00 UTC instant, so an offer expiring
+    # "today" was stored as expired by late morning. The next snapshot carries the end of day.
+    clock.advance(hours=2)  # 20:00 UTC, past the old 19:00 UTC end
+    post_offers(api, offer(ends_at="2026-12-02T19:00:00.000Z", status="unclipped"))
+    assert stored_offers(db)["1000001"]["status"] == "expired"
+
+    response = post_offers(api, offer(ends_at="2026-12-03T07:59:59.999Z", status="unclipped"))
+    assert response.get_json()["offers_changed"] == 1
+    row = stored_offers(db)["1000001"]
+    assert row["ends_at"] == "2026-12-03T07:59:59Z"
+    assert row["status"] == "unclipped"
+
+    # A clipped offer comes back as clipped.
+    post_offers(api, offer("1000002", ends_at="2026-12-02T19:00:00.000Z", status="clipped"))
+    assert stored_offers(db)["1000002"]["status"] == "expired"
+    post_offers(api, offer("1000002", ends_at="2026-12-03T07:59:59.999Z", status="clipped"))
+    assert stored_offers(db)["1000002"]["status"] == "clipped"
+
+
 def test_offer_snapshot_re_post_is_idempotent(api, db, clock):
     snapshot = [offer("1000001"), offer("1000002")]
     post_offers(api, *snapshot)
