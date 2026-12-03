@@ -50,11 +50,25 @@ import re
 import sqlite3
 import statistics
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 
-from coupon_clipper.brands import contains_phrase, significant_words, words
-from coupon_clipper.profile import GroupProfile, ProductProfile, Profile, build_profile
+from coupon_clipper.brands import (
+    BrandMatcher,
+    build_matcher,
+    contains_phrase,
+    significant_words,
+    stem,
+    words,
+)
+from coupon_clipper.profile import (
+    FREQUENCY_WINDOW_DAYS,
+    GroupProfile,
+    ProductProfile,
+    Profile,
+    build_profile,
+    offer_brand_values,
+)
 
 # Score weights. See the module docstring.
 PCT_FOR_ONE = 0.25
@@ -222,12 +236,31 @@ class Match:
     department: GroupProfile | None = None
 
 
+# The offer fields searched for a brand at the brand tier. Target's brand coupons name the brand
+# only in ``offer_description`` ("Save $3.00 ONE <Brand> <product> ..."), so the save plan adds
+# the description for Target (``brand_fields``).
+BRAND_FIELDS = ("brand", "name")
+BRAND_FIELDS_BY_VENDOR: dict[str, tuple[str, ...]] = {
+    "target": ("brand", "name", "description"),
+}
+
+
+def brand_fields(vendor: str) -> tuple[str, ...]:
+    return BRAND_FIELDS_BY_VENDOR.get(vendor, BRAND_FIELDS)
+
+
 class Matcher:
     """Matches offers to a profile. Holds the per-product word sets so they are built once."""
 
-    def __init__(self, profile: Profile, qualifying: dict[int, list[int]] | None = None):
+    def __init__(
+        self,
+        profile: Profile,
+        qualifying: dict[int, list[int]] | None = None,
+        brand_fields: tuple[str, ...] = BRAND_FIELDS,
+    ):
         self.profile = profile
         self.qualifying = qualifying or {}
+        self.brand_fields = brand_fields
         self.brand_spellings = {brand: profile.matcher.spellings(brand) for brand in profile.brands}
         self.by_brand: dict[str, list[tuple[ProductProfile, set[str]]]] = {}
         for product in profile.products.values():
@@ -260,8 +293,7 @@ class Matcher:
         if listed:
             return Match("product", products=_by_frequency(listed))
 
-        brand_field, name_field = words(offer["brand"]), words(offer["name"])
-        all_fields = (brand_field, name_field, words(offer["description"]))
+        all_fields = (words(offer["brand"]), words(offer["name"]), words(offer["description"]))
         offer_words = significant_words(
             f"{offer['brand'] or ''} {offer['name'] or ''} {offer['description'] or ''}"
         )
@@ -275,10 +307,9 @@ class Matcher:
         if strong:
             return Match("product", products=_by_frequency(strong))
 
+        brand_texts = [words(offer[f]) for f in self.brand_fields]
         brands = [
-            self.profile.brands[b]
-            for b in self.profile.brands
-            if self._names_brand((brand_field, name_field), b)
+            self.profile.brands[b] for b in self.profile.brands if self._names_brand(brand_texts, b)
         ]
         if brands:
             best = max(brands, key=lambda g: (g.times_bought, g.times_bought_all, g.name))
@@ -957,3 +988,257 @@ def find_basket_offers(
         )
     found.sort(key=lambda b: (-b["score"], _sort_ts(b["expires"]), b["vendor_offer_id"]))
     return found
+
+
+# Offers one at a time: the Target save plan (v2 design sections 6.2 and 6.3) ---------------------
+#
+# The save plan ranks single offers, not deals, because each saved offer takes one of the
+# account's slots. ``score_offers`` gives each offer v1's deal score as if it were the only offer
+# for what it matches, plus what the plan needs to order offers with no history.
+
+# Target's category spend offers ("Bonus: $15 off when you spend $50 on Homecare items").
+BONUS_PROGRAMS = frozenset({"circle_bonus"})
+
+# A bonus is scored like a product deal (tier weight 1.0), not a department one: the trips that
+# reached its threshold in its department are counted exactly, so there is no doubt about which
+# items it applies to. How often they did is the frequency.
+BONUS_TIER_WEIGHT = 1.0
+
+# The department a bonus names: the words after its threshold amount, up to punctuation.
+_BONUS_DEPARTMENT = re.compile(
+    r"(?:spend|spending|of|over|minimum|off)\s*\$\s*\d+(?:\.\d{1,2})?\s+(?:or more\s+)?"
+    r"(?:on|of|in)?\s*(?:your\s+)?([a-z][a-z0-9 &'-]*)"
+)
+# Words around a department name that are not part of it.
+_BONUS_NOISE = frozenset(
+    {"purchase", "product", "more", "target", "department", "total", "order", "when", "spend"}
+)
+
+
+@dataclass(frozen=True)
+class OfferScore:
+    """How one offer ranks for the save plan.
+
+    ``matched`` is true when purchase history matched it: a product, brand, or department tier
+    for a coupon, or for a bonus, at least one purchase in its department. ``score`` is v1's
+    deal score (zero when matched but worth nothing, such as a bonus no trip reached).
+    ``value`` is the offer's value alone, on the same 0 to 300 scale (``100 * value_score``),
+    which is how offers with no history rank. ``savings_cents`` breaks ties.
+    """
+
+    matched: bool
+    score: float
+    value: float
+    savings_cents: int | None
+    tier: str | None
+
+
+def cross_store_profile(home: Profile, others: Iterable[Profile]) -> Profile:
+    """``home`` with every brand the household bought at any store (v2 design section 6.2).
+
+    A brand bought at any store counts at the brand tier everywhere: buying a brand at Safeway
+    is a reason to save that brand's coupon at Target. Purchase counts add up across stores, and
+    the usual price comes from ``home`` when it has the brand, else from the store where it was
+    bought most. Products stay ``home``'s own, so product-tier matches stay within the store.
+    """
+    groups: dict[str, list[GroupProfile]] = {}
+    for profile in (home, *others):
+        for name, group in profile.brands.items():
+            groups.setdefault(name, []).append(group)
+    merged = {}
+    for name, found in groups.items():
+        priced = home.brands.get(name) or max(found, key=lambda g: g.times_bought_all)
+        dates = [g.last_bought for g in found if g.last_bought]
+        merged[name] = GroupProfile(
+            name=name,
+            products=sum(g.products for g in found),
+            times_bought=sum(g.times_bought for g in found),
+            times_bought_all=sum(g.times_bought_all for g in found),
+            last_bought=max(dates) if dates else None,
+            usual_price_cents=priced.usual_price_cents,
+            regular_price_cents=priced.regular_price_cents,
+        )
+    return replace(home, brands=merged)
+
+
+def shared_brand_matcher(conn: sqlite3.Connection) -> BrandMatcher:
+    """The maintained brand list plus every store's offer brands, so a brand known from one
+    store's offers is recognized in another store's product names."""
+    vendors = [row[0] for row in conn.execute("SELECT vendor FROM vendors ORDER BY rowid")]
+    return build_matcher(b for v in vendors for b in offer_brand_values(conn, v))
+
+
+def bonus_department(offer: sqlite3.Row) -> list[str]:
+    """The significant words of the department a bonus offer names, in order.
+
+    ``category`` when the offer has one, else read from its description, name, or value text:
+    "$15 off when you spend $50 on Homecare items" and "Bonus: $15 off $50 Homecare" both name
+    Homecare.
+    """
+    if offer["category"]:
+        text = offer["category"]
+    else:
+        text = ""
+        for source in ("description", "name", "value_text"):
+            line = " ".join((offer[source] or "").lower().split())
+            if m := _BONUS_DEPARTMENT.search(line):
+                text = m.group(1)
+                break
+    noise = {stem(n) for n in _BONUS_NOISE}
+    return [s for w in words(text) if significant_words(w) and (s := stem(w)) not in noise]
+
+
+def department_matches(department: str, offer_words: list[str]) -> bool:
+    """Whether a product department is the one a bonus names: either one's words contain the
+    other's, or they are the same once spaces are dropped ("Home Care" and "Homecare")."""
+    dept_words = [stem(w) for w in words(department) if significant_words(w)]
+    if not dept_words or not offer_words:
+        return False
+    if set(dept_words) <= set(offer_words) or set(offer_words) <= set(dept_words):
+        return True
+    return "".join(dept_words) == "".join(offer_words)
+
+
+def department_spend_by_trip(
+    conn: sqlite3.Connection, vendor: str, today: date
+) -> dict[int, dict[str, int]]:
+    """Cents spent per department on each of ``vendor``'s trips in the last year.
+
+    A line counts its reduced total, else its regular total, else its unit price times its
+    quantity; a line with no price (Target's online orders) counts nothing. Non-products are
+    left out. A line's own department wins over its product's.
+    """
+    since = (today - timedelta(days=FREQUENCY_WINDOW_DAYS)).isoformat()
+    rows = conn.execute(
+        "SELECT r.id AS receipt_id, coalesce(li.department, p.department) AS department,"
+        " li.quantity, li.reduced_total_cents, li.regular_total_cents, li.reduced_price_cents"
+        " FROM receipts r"
+        " JOIN line_items li ON li.receipt_id = r.id"
+        " JOIN products p ON p.id = li.product_id"
+        " WHERE r.vendor = ? AND r.purchase_date >= ? AND p.is_non_product = 0",
+        (vendor, since),
+    )
+    trips: dict[int, dict[str, int]] = {}
+    for row in rows:
+        spend = trips.setdefault(row["receipt_id"], {})
+        if not row["department"]:
+            continue
+        cents = row["reduced_total_cents"]
+        if cents is None:
+            cents = row["regular_total_cents"]
+        if cents is None and row["reduced_price_cents"] is not None:
+            cents = round(row["reduced_price_cents"] * (row["quantity"] or 0))
+        spend[row["department"]] = spend.get(row["department"], 0) + max(0, cents or 0)
+    return trips
+
+
+def trips_reaching(
+    trips: dict[int, dict[str, int]], departments: set[str], threshold: int | None
+) -> int:
+    """Trips whose spend in ``departments`` reached ``threshold`` (any spend, with none)."""
+    reached = 0
+    for spend in trips.values():
+        total = sum(cents for dept, cents in spend.items() if dept in departments)
+        if (threshold is None and total > 0) or (threshold is not None and total >= threshold):
+            reached += 1
+    return reached
+
+
+def offer_value(offer: sqlite3.Row) -> tuple[float, int | None]:
+    """(value on the deal-score scale, savings in cents) from the offer's own terms alone.
+
+    How an offer with no purchase history ranks. A dollar amount off is measured against the
+    offer's minimum purchase when it has one; a bonus against its threshold.
+    """
+    if offer["program"] in BONUS_PROGRAMS:
+        cents, threshold = basket_value(offer)
+        pct = cents / threshold if cents is not None and threshold else None
+        return round(100 * value_score(cents, pct), 1), cents
+    value = parse_value(offer["value_text"])
+    cents = pct = None
+    if value.kind == "amount_off":
+        cents = value.cents
+        minimum = offer["min_purchase_cents"]
+        if cents is not None and minimum and cents < minimum:
+            pct = cents / minimum
+    elif value.kind == "percent_off":
+        pct = value.fraction
+    elif value.kind == "price" and offer["regular_price_cents"] and value.cents is not None:
+        cents = max(0, offer["regular_price_cents"] - value.cents)
+    return round(100 * value_score(cents, pct), 1), cents
+
+
+def _bonus_score(
+    offer: sqlite3.Row, departments: list[str], trips: dict[int, dict[str, int]]
+) -> OfferScore:
+    value, cents = offer_value(offer)
+    named = bonus_department(offer)
+    matching = {d for d in departments if department_matches(d, named)}
+    if not matching:
+        return OfferScore(False, 0.0, value, cents, None)
+    _cents, threshold = basket_value(offer)
+    reached = trips_reaching(trips, matching, threshold)
+    if reached == 0:
+        return OfferScore(True, 0.0, value, cents, "bonus")
+    pct = cents / threshold if cents is not None and threshold else None
+    score = 100 * value_score(cents, pct) * frequency_score(reached) * BONUS_TIER_WEIGHT
+    return OfferScore(True, round(score, 1), value, cents, "bonus")
+
+
+def _coupon_score(
+    offer: sqlite3.Row,
+    matcher: Matcher,
+    profile: Profile,
+    brand_price: Callable[[str], int | None],
+) -> OfferScore:
+    value_points, cents = offer_value(offer)
+    match = matcher.match(offer)
+    if match is None:
+        return OfferScore(False, 0.0, value_points, cents, None)
+    value = parse_value(offer["value_text"])
+    if match.tier == "product":
+        entry = _ProductDeal(match.products[0])
+        if value.kind == "price" and value.cents is not None:
+            entry.sales.append((value.cents, offer))
+        else:
+            entry.coupons.append((offer, value))
+        deal = _product_deal(entry)
+    else:
+        deal = _group_deal(offer, value, match, profile, brand_price)
+    if deal is None:
+        return OfferScore(True, 0.0, value_points, cents, match.tier)
+    return OfferScore(True, deal["score"], value_points, deal["savings_cents"], match.tier)
+
+
+def score_offers(
+    conn: sqlite3.Connection, vendor: str, now: datetime, offers: Iterable[sqlite3.Row]
+) -> dict[int, OfferScore]:
+    """Each of ``offers`` (``vendor``'s) scored on its own, keyed by offer id.
+
+    Coupons match ``vendor``'s own products (product tier), brands bought at any store (brand
+    tier, ``cross_store_profile``), and ``vendor``'s frequent departments; the brand may be named
+    in the description where ``brand_fields`` says so. Bonuses (``BONUS_PROGRAMS``) score by how
+    many of ``vendor``'s trips in the last year reached the threshold in the named department.
+    """
+    today = now.date()
+    matcher = shared_brand_matcher(conn)
+    vendors = [row[0] for row in conn.execute("SELECT vendor FROM vendors ORDER BY rowid")]
+    others = [build_profile(conn, v, today, matcher) for v in vendors if v != vendor]
+    profile = cross_store_profile(build_profile(conn, vendor, today, matcher), others)
+    offer_matcher = Matcher(profile, qualifying_products(conn, vendor), brand_fields(vendor))
+    trips = department_spend_by_trip(conn, vendor, today)
+    departments = sorted({d for spend in trips.values() for d in spend})
+    prices: dict[str, int | None] = {}
+
+    def brand_price(brand: str) -> int | None:
+        if brand not in prices:
+            prices[brand] = brand_baseline(profile, brand)
+        return prices[brand]
+
+    scores = {}
+    for offer in offers:
+        if offer["program"] in BONUS_PROGRAMS:
+            scores[offer["id"]] = _bonus_score(offer, departments, trips)
+        else:
+            scores[offer["id"]] = _coupon_score(offer, offer_matcher, profile, brand_price)
+    return scores

@@ -161,6 +161,7 @@ def mismatch_requests():
         ("POST", "/api/v1/prices", {"vendor": "target", "store_id": "9999", "observations": []}),
         ("POST", "/api/v1/runs/lease", {"vendor": "target", "machine": "laptop"}),
         ("DELETE", "/api/v1/runs/lease?vendor=target&machine=laptop", None),
+        ("POST", "/api/v1/save-plan", {"vendor": "target", "slots": 75, "reserve": 5, "saved": []}),
         (
             "POST",
             "/api/v1/runs",

@@ -1329,6 +1329,20 @@ def test_target_offers_map_their_fields_and_eligibility(api, db, clock):
     assert again.get_json()["offers_expired"] == 3
 
 
+def test_target_redeemed_count_is_stored_and_changes_are_counted(api, db, clock):
+    first = post(api, "/api/v1/offers", {"vendor": "target", "offers": [target_offer()]})
+    assert first.status_code == 200
+    stored = "SELECT redeemed_count FROM offers WHERE vendor_offer_id = '9000001'"
+    assert db.execute(stored).fetchone()[0] is None
+    used = post(
+        api,
+        "/api/v1/offers",
+        {"vendor": "target", "offers": [target_offer(redeemed_count=1)]},
+    )
+    assert used.get_json()["offers_changed"] == 1
+    assert db.execute(stored).fetchone()[0] == 1
+
+
 def test_appcard_offers_use_the_type_allowlist_and_upc_list(api, db, clock):
     response = post(
         api,
@@ -1396,6 +1410,8 @@ def test_an_existing_product_with_the_upc_is_reused_for_an_upc_list(api, db, clo
         ({"is_storewide": 1}, "offers[0].is_storewide", "must be true or false"),
         ({"auto_applied": "false"}, "offers[0].auto_applied", "must be true or false"),
         ({"redemption_limit": -1}, "offers[0].redemption_limit", "must be from 0 to 1000000"),
+        ({"redeemed_count": -1}, "offers[0].redeemed_count", "must be from 0 to 1000000"),
+        ({"redeemed_count": True}, "offers[0].redeemed_count", "must be a whole number"),
         ({"upc_list": "0000000700001"}, "offers[0].upc_list", "must be a list"),
         (
             {"upc_list": ["0000 0007"]},

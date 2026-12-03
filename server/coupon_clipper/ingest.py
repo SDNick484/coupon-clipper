@@ -448,6 +448,14 @@ def _too_large(_exc: RequestEntityTooLarge):
     return response
 
 
+def share_refusals(blueprint: Blueprint) -> None:
+    """Answer ``blueprint``'s refusals as the ingest routes do: for another blueprint that is
+    part of the ingest surface (the save plan)."""
+    blueprint.register_error_handler(Invalid, _invalid)
+    blueprint.register_error_handler(fingerprint.AccountMismatch, _account_mismatch)
+    blueprint.register_error_handler(RequestEntityTooLarge, _too_large)
+
+
 # Known receipts -----------------------------------------------------------------------------
 
 
@@ -656,6 +664,7 @@ OFFER = Obj(
         "ends_at": Timestamp(),
         "is_storewide": Bool(),
         "redemption_limit": Int(0, 1_000_000),
+        "redeemed_count": Int(0, 1_000_000),
         "auto_applied": Bool(),
         "upc_list": List(VENDOR_ID, max_items=MAX_OFFER_UPCS),
     },
@@ -686,6 +695,7 @@ _OFFER_COLUMNS = (
     "clip_eligible",
     "is_storewide",
     "redemption_limit",
+    "redeemed_count",
     "auto_applied",
 )
 
