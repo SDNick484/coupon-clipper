@@ -115,9 +115,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # alpine:3.22 is the release pinned for the rehearsal. alpine:latest tracks the newest
-        # release, which is the one the app host is expected to run (it ships Python 3.14).
-        image: ["alpine:3.22", "alpine:latest"]
+        # alpine:3.22 ships Python 3.12. alpine:3.24 ships Python 3.14, the release the app host
+        # runs. Both are pinned so a new Alpine release never changes CI on its own.
+        image: ["alpine:3.22", "alpine:3.24"]
     steps:
       - uses: actions/checkout@v4
 
