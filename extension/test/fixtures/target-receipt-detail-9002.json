@@ -1,0 +1,85 @@
+{
+  "store_receipt_id": "9999-0001-0001-9002",
+  "placed_date": "2026-11-21T02:30:00Z",
+  "store_id": "9999",
+  "packages": [
+    {
+      "order_lines": [
+        {
+          "quantity": 2,
+          "line_type": "REGULARITEM",
+          "item": {
+            "tcin": "90000001",
+            "dpci": "999-01-0001",
+            "description": "Example Toy Blocks &amp; Bricks",
+            "unit_price": "12.99",
+            "list_price": "14.99",
+            "product_classification": {
+              "product_type_name": "TOYS",
+              "product_subtype_name": "BUILDING SETS",
+              "merchandise_type_name": "Toys and Games"
+            }
+          }
+        },
+        {
+          "quantity": 1,
+          "line_type": "REGULARITEM",
+          "item": {
+            "tcin": "90000002",
+            "dpci": "999-02-0002",
+            "description": "Example Dish Soap 20 oz",
+            "unit_price": "3.99",
+            "list_price": "3.99",
+            "product_classification": {
+              "merchandise_type_name": "Household Cleaning"
+            }
+          }
+        },
+        {
+          "quantity": 1,
+          "line_type": "BAGFEE",
+          "item": { "tcin": "90000099", "description": "Example Bag Fee", "unit_price": "0.10", "list_price": "0.10" }
+        }
+      ]
+    },
+    {
+      "order_lines": [
+        {
+          "quantity": 1,
+          "line_type": "REGULARITEM",
+          "item": { "tcin": "90000003", "description": "Example Shampoo 12 oz", "unit_price": "1.79", "list_price": "1.79" }
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "total_product_price": "33.76",
+    "total_adjustments": "-3.00",
+    "total_taxes": "2.55",
+    "grand_total": "30.76",
+    "saved_cartwheel_discount": "1.00",
+    "saved_redcard_discount": "0.00",
+    "adjustments": [
+      { "promo_description": "Example promotion", "promo_group": "G1", "promo_id": "P-9999", "promo_value": "-3.00" }
+    ]
+  },
+  "addresses": [
+    {
+      "name": "Alex Sample",
+      "address_line1": "1 Example Way",
+      "city": "Exampleville",
+      "state": "XX",
+      "zip_code": "00000",
+      "phone": "555-0100"
+    }
+  ],
+  "payments": [
+    {
+      "payment_type": "ZZ-CARD-TYPE",
+      "card_last_four": "ZZ-CARD-0000",
+      "cardholder_name": "Alex Sample",
+      "amount": "30.76"
+    }
+  ],
+  "guest_id": "SYNTHETIC-GUEST-0001"
+}

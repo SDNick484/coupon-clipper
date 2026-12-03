@@ -109,5 +109,42 @@ headers: x-api-key: <apiPlatform.apiKey>
   (`promo_description`, `promo_group`, `promo_id`, `promo_value`).
 - `addresses` and `payments` are present in the response. Drop them in the adapter; they never
   leave the page.
-- Online order detail was not captured. Builder: find it on the order page the same way, or use
-  the list's `order_lines` with no prices for online orders.
+- Online order detail was not captured. The extension does not call for it: an online order is
+  built from its order list entry (`order_lines`: `item.tcin`, `item.description`,
+  `original_quantity`), so its lines have a TCIN, a name, and a quantity but no prices, no
+  DPCI, no department, and no store. Orders with every line at quantity 0 are skipped. Its
+  receipt ID is `online-<order number>`, which keeps it clear of store receipt IDs. The online
+  list is requested with `pending_order=false`, so an order still being placed is not stored
+  half-formed (a receipt already stored is skipped whole). If the online list fails, the store
+  receipts still import and the run records the failure.
+
+### How the extension reads it (`extension/vendors/target.js`, `target-normalize.js`)
+
+- **Keys never leave the page.** The in-page function reads `window.__CONFIG__.services` and sets
+  `x-api-key` (and `Authorization` for the saved-offers call) there. They are not returned,
+  passed as arguments, logged, or stored. A failed call returns a status, never a body.
+- **Session.** Signed in when the saved-offers GET answers 200; 401 or 403 is signed out. The
+  store is `DSI_<n>` in `fiatsCookie`, and nothing else is read from that cookie.
+- **Account ID.** `guest_id`, found anywhere in the first order history page (page size 1). The
+  core hashes it for the account fingerprint and drops it.
+- **Challenge.** HTTP 435, a body containing `px-captcha`, or an HTML page where JSON was
+  expected. The adapter throws, then refuses every further call that run, so there is no retry
+  and no second request. The core stops the store and shows "needs you".
+- **Backfill.** The list is paged (10 per page, 1.2 to 2.2 s between calls) and stops once 40
+  new orders are found; at most 40 receipt details are fetched per run, newest first, with 0.9
+  to 1.8 s between them. Store and online orders are merged by date. Once caught up, each run
+  pages the whole history (about 18 list calls on the captured account) and fetches only new
+  receipts.
+- **Mapping.** `list_price` is the regular price and `unit_price` the reduced price; a
+  discount is recorded when they differ. `summary.total_product_price`, `total_taxes`, and
+  `grand_total` are the receipt's regular total, tax, and final total. `total_adjustments` is
+  kept as the discount total by magnitude, since its sign was not captured. Lines whose
+  `line_type` is not `REGULARITEM` (fees, for example) are left out. Descriptions are
+  HTML-decoded.
+- **Dates.** `placed_date` is read as written when it has no zone or an offset, and converted to
+  the owner's machine time zone when it ends in `Z`, since the server wants store-local dates.
+
+Not yet confirmed on a live account (the first backfill checks these): where `guest_id` sits in
+the order history response, the online order number's field name (`order_number` is assumed),
+the zone of `placed_date`, the sign of `total_adjustments`, and whether `pending_order=false` is
+accepted for online orders.

@@ -10,6 +10,9 @@ test('the manifest is MV3 with only the permissions the design allows', () => {
   // One host per line, in the same order as manifest.json; a new store adds its own lines.
   assert.deepEqual(manifest.host_permissions, [
     'https://www.safeway.com/*',
+    'https://www.target.com/*',
+    'https://api.target.com/*',
+    'https://redsky.target.com/*',
   ]);
   // webRequest observes (never blocks or changes) the page's own requests to safeway.com, to
   // read the site's fixed headers at runtime (lib/site-headers.js). No webRequestBlocking.
@@ -38,7 +41,7 @@ test('popup and options pages load only their own scripts, so the default extens
 });
 
 test('the extension never asks to sign in: no credential or login handling in the sources', () => {
-  for (const file of ['background.js', 'lib/run.js', 'lib/steps.js', 'lib/site-headers.js', 'vendors/safeway.js']) {
+  for (const file of ['background.js', 'lib/run.js', 'lib/steps.js', 'lib/site-headers.js', 'vendors/safeway.js', 'vendors/target.js', 'vendors/target-normalize.js']) {
     const text = readFileSync(new URL(file, root), 'utf8');
     assert.doesNotMatch(text, /\/login|signin\b|\.password|type=["']password/i, file);
   }
