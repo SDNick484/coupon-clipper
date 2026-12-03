@@ -44,6 +44,8 @@ node --test 'extension/**/*.test.js'           # Node 22 or newer, no npm instal
 - Safeway's per-site header values (API key, client ID and secret) are read at runtime from
   the page. Never commit them.
 - Do not copy code from smkent/safeway-coupons (GPL). Reading it is fine; this repo is MIT.
+- Borrowing from CouponSweep (MIT, github.com/MrClumzy88/couponsweep) is allowed. Any file that
+  copies code from it keeps CouponSweep's MIT notice at the top, and `NOTICE` lists it.
 
 ## What changes together
 
