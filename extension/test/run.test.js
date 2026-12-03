@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { performRun } from '../lib/run.js';
+import { isGoodRun, performRun } from '../lib/run.js';
 import { ServerHttpError } from '../lib/server-client.js';
 import { batchReceipts, receiptsStep, sessionStep } from '../lib/steps.js';
-import { fakeServer, makeDeps, stubAdapter } from './helpers.js';
+import { progressView } from '../lib/state.js';
+import { shouldRunNow } from '../lib/schedule.js';
+import { RUN_INTERVAL_MS } from '../lib/constants.js';
+import { fakeServer, makeDeps, manyOffers, stubAdapter } from './helpers.js';
 
 test('only unknown receipt IDs are fetched and pushed', async () => {
   const server = fakeServer({ known: ['aaaa00000000000000000101', 'aaaa00000000000000000103'] });
@@ -303,4 +306,131 @@ test('a failure to open the session tab fails the run but still posts the record
   assert.equal(result.status, 'failed');
   assert.equal(server.named('postRun').length, 1);
   assert.equal(server.named('releaseLease').length, 1);
+});
+
+// Live progress: the popup reads state while the run is going.
+
+// Wraps state.update to keep every state a run writes, so a test can see the in-flight ones.
+function recordStates(deps) {
+  const seen = [];
+  const original = deps.state.update.bind(deps.state);
+  deps.state.update = async (change) => {
+    const next = await original(change);
+    seen.push(next);
+    return next;
+  };
+  return seen;
+}
+
+test('state shows the session result, server reachability, and counts as each step finishes', async () => {
+  const server = fakeServer();
+  const { deps } = makeDeps({ server });
+  const seen = recordStates(deps);
+  await performRun(deps);
+
+  const going = seen.filter((s) => s.running);
+  // The first write marks the run going and already shows the server as reachable.
+  assert.equal(going[0].server.reachable, true);
+  assert.equal(going[0].signedIn, null);
+  assert.equal(going[0].live.lastStep, null);
+
+  const after = (step) => going.find((s) => s.live.lastStep === step);
+  assert.equal(after('session').signedIn, true);
+  assert.equal(after('receipts').live.counts.receipts_new, 3);
+  assert.equal(after('receipts').live.counts.offers_seen, 0);
+  assert.ok(after('offers').live.counts.offers_seen > 0);
+  assert.equal(after('offers').live.counts.offers_clipped, 0);
+  const view = progressView(after('offers'));
+  assert.equal(view.inProgress, true);
+  assert.equal(view.counts.offers_seen, after('offers').live.counts.offers_seen);
+
+  const final = seen.at(-1);
+  assert.equal(final.running, null);
+  assert.equal(final.live, null);
+  assert.equal(progressView(final).inProgress, false);
+  assert.equal(progressView(final).counts.offers_clipped, final.lastRun.counts.offers_clipped);
+});
+
+test('state shows the counts mid-clipping, after each batch of clip events', async () => {
+  const offers = manyOffers(30);
+  const { deps } = makeDeps({ adapter: stubAdapter({ offers }) });
+  const seen = recordStates(deps);
+  await performRun(deps);
+
+  const clipped = seen.filter((s) => s.running).map((s) => s.live.counts.offers_clipped);
+  // Batches of 12: a write at 12 and at 24 (and 30 at the end of the step), before the run ends.
+  assert.ok(clipped.includes(12), `no write at 12 clipped: ${clipped}`);
+  assert.ok(clipped.includes(24), `no write at 24 clipped: ${clipped}`);
+  assert.equal(Math.max(...clipped), 30);
+  // The lastStep stays 'offers' while clipping is in flight.
+  const mid = seen.find((s) => s.running && s.live.counts.offers_clipped === 12);
+  assert.equal(mid.live.lastStep, 'offers');
+  assert.equal(mid.live.counts.offers_seen, 30);
+});
+
+test('mid-run clip failures show in the live counts and errors', async () => {
+  const offers = manyOffers(14);
+  const adapter = stubAdapter({ offers, clipResult: (o, n) => (n === 1 ? { ok: false, error: 'HTTP 500', httpStatus: 500 } : { ok: true }) });
+  const { deps } = makeDeps({ adapter });
+  const seen = recordStates(deps);
+  await performRun(deps);
+  const mid = seen.find((s) => s.running && s.live.counts.offers_clipped === 11);
+  assert.equal(mid.live.counts.clip_failures, 1);
+  assert.match(mid.live.errors.at(-1).message, /HTTP 500/);
+});
+
+test('server down: the live state says unreachable as soon as the lease fails', async () => {
+  const { deps } = makeDeps({ server: fakeServer({ down: true }) });
+  const seen = recordStates(deps);
+  await performRun(deps);
+  assert.equal(seen.find((s) => s.running).server.reachable, false);
+});
+
+test('a run that was skipped for the lease writes no live state', async () => {
+  const { deps } = makeDeps({ server: fakeServer({ leaseHeldBy: 'desktop' }) });
+  await performRun(deps);
+  const state = await deps.state.read();
+  assert.equal(state.live, null);
+  assert.equal(state.running, null);
+});
+
+test('a failed progress write does not fail the run', async () => {
+  const { deps } = makeDeps();
+  const original = deps.state.update.bind(deps.state);
+  let calls = 0;
+  deps.state.update = async (change) => {
+    calls += 1;
+    // Fail every progress write; the final write (running becomes null) must still work.
+    const probe = change({ ...(await deps.state.read()), totals: { receipts_new: 0, offers_clipped: 0 }, queueDropped: 0 });
+    if (probe.running) throw new Error('storage full');
+    return original(change);
+  };
+  const result = await performRun(deps);
+  assert.equal(result.status, 'ok');
+  assert.ok(calls > 2);
+  assert.ok((await deps.state.read()).lastGoodRunAt);
+});
+
+test('clip_errors counts as a good run, as on the server, and the next alarm waits', async () => {
+  const adapter = stubAdapter({ clipResult: (o, n) => (n === 0 ? { ok: false, error: 'HTTP 500', httpStatus: 500 } : { ok: true }) });
+  const { deps, clock } = makeDeps({ adapter });
+  const result = await performRun(deps);
+  assert.equal(result.status, 'clip_errors');
+  const state = await deps.state.read();
+  assert.equal(state.lastGoodRunAt, result.record.ended_at);
+  assert.equal(state.lastGoodMachine, 'laptop');
+
+  const enabled = true;
+  const now = clock.now().getTime();
+  assert.equal(shouldRunNow('alarm', { enabled, lastGoodRunAt: state.lastGoodRunAt }, now + 3600_000), false);
+  assert.equal(shouldRunNow('startup', { enabled, lastGoodRunAt: state.lastGoodRunAt }, now + RUN_INTERVAL_MS - 1000), false);
+  assert.equal(shouldRunNow('startup', { enabled, lastGoodRunAt: state.lastGoodRunAt }, now + RUN_INTERVAL_MS + 1000), true);
+});
+
+test('failed and signed_out runs are not good; ok and clip_errors are', async () => {
+  assert.deepEqual(['ok', 'clip_errors', 'failed', 'signed_out'].map(isGoodRun), [true, true, false, false]);
+  const { deps } = makeDeps({ adapter: stubAdapter({ failFor: ['aaaa00000000000000000101', 'aaaa00000000000000000102', 'aaaa00000000000000000103'] }) });
+  const result = await performRun(deps);
+  assert.equal(result.status, 'failed');
+  assert.equal((await deps.state.read()).lastGoodRunAt, null);
 });

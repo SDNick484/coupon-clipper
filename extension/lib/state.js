@@ -5,6 +5,7 @@ export const STATE_KEY = 'state';
 export function emptyState() {
   return {
     running: null, // ISO time a run started, while one is going
+    live: null, // progress of the run in flight: { counts, errors, lastStep }, null otherwise
     lastRun: null, // summary of the most recent finished run (see run.js)
     lastOutcome: null, // most recent attempt, including skipped ones: { at, outcome, detail }
     lastGoodRunAt: null,
@@ -14,6 +15,16 @@ export function emptyState() {
     totals: { receipts_new: 0, offers_clipped: 0 },
     queueDropped: 0, // events dropped from the offline queue by the cap, ever
   };
+}
+
+// What the popup shows for counts and errors: the run in flight while one is going, the last
+// finished run otherwise. `counts` is null before any run has reported.
+export function progressView(s) {
+  if (s.running && s.live) {
+    return { inProgress: true, counts: s.live.counts, errors: s.live.errors || [], lastStep: s.live.lastStep || null };
+  }
+  const run = s.lastRun;
+  return { inProgress: false, counts: run ? run.counts : null, errors: run ? run.errors : [], lastStep: null };
 }
 
 export function createState(store) {

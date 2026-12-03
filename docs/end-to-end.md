@@ -150,11 +150,13 @@ unclipped.
 
 ## 6. Read the result in the popup
 
-Open the popup when it stops saying **Running since**. A good result:
+You can open the popup during the run. While **Running since** shows, it updates live after each
+step and each batch of 12 clips: **Server** and **Safeway** fill in, and **Offers seen**, **Clipped**,
+and **Clip failures** show the run's counts so far. When the run ends, a good result:
 
 | Field | Good |
 |---|---|
-| Last run | `ok`, or `clip_errors` if a few clips failed |
+| Last run | `ok`, or `clip_errors` if a few clips failed (both count as a good run, so **Last good run** is now) |
 | Safeway | `signed in` |
 | Server | `reachable` |
 | New receipts | the number from step 1's date range (a handful if you imported the CSV) |

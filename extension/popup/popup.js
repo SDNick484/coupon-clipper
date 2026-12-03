@@ -2,7 +2,7 @@
 // Everything is rendered with textContent. Nothing from storage is treated as HTML.
 
 import { createQueue } from '../lib/queue.js';
-import { createState } from '../lib/state.js';
+import { createState, progressView } from '../lib/state.js';
 import { createStore } from '../lib/store.js';
 import { loadSettings } from '../lib/settings.js';
 
@@ -34,7 +34,11 @@ async function render() {
   facts.replaceChildren();
   errors.replaceChildren();
 
-  if (s.running) banner.append(el('p', `Running since ${when(s.running)}`));
+  const view = progressView(s);
+  if (s.running) {
+    const step = view.lastStep ? `, finished: ${view.lastStep}` : '';
+    banner.append(el('p', `Running since ${when(s.running)}${step}`));
+  }
   if (!settings.enabled) banner.append(el('p', 'Automatic runs are off (Options).', 'warn'));
   if (s.lastOutcome && ['not_configured', 'skipped_lease', 'crashed'].includes(s.lastOutcome.outcome)) {
     banner.append(el('p', `${when(s.lastOutcome.at)}: ${s.lastOutcome.detail}`, 'warn'));
@@ -58,23 +62,25 @@ async function render() {
   if (queued > 0 || s.queueDropped > 0) {
     row(facts, 'Queued', `${queued} waiting${s.queueDropped ? `, ${s.queueDropped} dropped by the cap` : ''}`);
   }
-  const counts = s.lastRun ? s.lastRun.counts : null;
+  // While a run is going these are its counts so far; the totals only include finished runs.
+  const counts = view.counts;
+  const scope = view.inProgress ? 'so far' : 'this run';
   row(facts, 'New receipts', counts ? `${counts.receipts_new} (${s.totals.receipts_new} total)` : '0');
   row(facts, 'Offers seen', counts ? String(counts.offers_seen) : '0');
   row(
     facts,
     'Clipped',
-    counts ? `${counts.offers_clipped} this run (${s.totals.offers_clipped} total)` : '0',
+    counts ? `${counts.offers_clipped} ${scope} (${s.totals.offers_clipped} total)` : '0',
   );
   if (counts && counts.clip_failures > 0) {
-    row(facts, 'Clip failures', `${counts.clip_failures} this run`, 'warn');
+    row(facts, 'Clip failures', `${counts.clip_failures} ${scope}`, 'warn');
   }
   if (s.lastRun) row(facts, 'Last run', `${s.lastRun.status}, ${when(s.lastRun.endedAt)}`);
 
-  if (s.lastRun && s.lastRun.errors.length > 0) {
-    errors.append(el('strong', 'Last errors'));
+  if (view.errors.length > 0) {
+    errors.append(el('strong', view.inProgress ? 'Errors so far' : 'Last errors'));
     const list = el('ul', '', 'errors');
-    for (const e of s.lastRun.errors) list.append(el('li', `${e.step}: ${e.message}`));
+    for (const e of view.errors) list.append(el('li', `${e.step}: ${e.message}`));
     errors.append(list);
   }
   document.getElementById('run').disabled = Boolean(s.running);
