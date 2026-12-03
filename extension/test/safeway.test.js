@@ -174,14 +174,15 @@ test('unusable offers are left out of the list and reported as warnings', async 
   assert.deepEqual(adapter.takeWarnings(), ['offer 1000099: missing or invalid offerPgm']);
 });
 
-function clipReply(offerId, program, statuses = [1, 1]) {
+// A clip reply for a C-only request: one C item. Pass `extra` items to model a site echo.
+function clipReply(offerId, program, status = 1, extra = []) {
   return {
     ok: true,
     status: 200,
     json: {
       items: [
-        { clipType: 'C', itemId: offerId, itemType: program, status: statuses[0], clipId: '5550001', checked: false },
-        { clipType: 'L', itemId: offerId, itemType: program, status: statuses[1] },
+        { clipType: 'C', itemId: offerId, itemType: program, status, clipId: '5550001', checked: false },
+        ...extra,
       ],
     },
   };
@@ -193,7 +194,7 @@ async function signedInAdapter(reply, options) {
   return made;
 }
 
-test('clip sends both clipType C and L for the offer, as the site does, to the documented URL', async () => {
+test('clip sends one clipType C item for the offer (no L, so no shopping-list add) to the documented URL', async () => {
   const { adapter, calls } = await signedInAdapter(() => clipReply('1000003', 'PD'));
   const result = await adapter.clip({ offer_id: '1000003', program: 'PD', status: 'unclipped' });
   assert.deepEqual(result, { ok: true });
@@ -203,25 +204,41 @@ test('clip sends both clipType C and L for the offer, as the site does, to the d
     headers: { 'X-SWY_VERSION': '1.0', 'X-SWY_BANNER': 'safeway', ...SITE },
     tokenHeaders: true,
     body: {
-      items: [
-        { clipType: 'C', itemId: '1000003', itemType: 'PD' },
-        { clipType: 'L', itemId: '1000003', itemType: 'PD' },
-      ],
+      items: [{ clipType: 'C', itemId: '1000003', itemType: 'PD' }],
     },
   });
+  const sent = calls.at(-1).args[0].body.items;
+  assert.equal(sent.length, 1);
+  assert.equal(sent.filter((item) => item.clipType === 'L').length, 0);
 });
 
-test('clip succeeds only when every item has status 1', async () => {
-  const { adapter } = await signedInAdapter(() => clipReply('1000001', 'MF', [1, 0]));
+test('clip succeeds when the C item has status 1, and a list echo with another status does not decide it', async () => {
+  const { adapter } = await signedInAdapter(() => clipReply('1000001', 'MF', 1));
+  assert.deepEqual(await adapter.clip({ offer_id: '1000001', program: 'MF', status: 'unclipped' }), { ok: true });
+
+  const withEcho = await signedInAdapter(() =>
+    clipReply('1000001', 'MF', 1, [{ clipType: 'L', itemId: '1000001', itemType: 'MF', status: 0 }]),
+  );
+  assert.deepEqual(await withEcho.adapter.clip({ offer_id: '1000001', program: 'MF' }), { ok: true });
+});
+
+test('clip fails when the C item has status 0 and another error, with the message for the run record', async () => {
+  const { adapter } = await signedInAdapter(() => ({
+    ok: true,
+    status: 200,
+    json: {
+      items: [{ clipType: 'C', itemId: '1000001', itemType: 'MF', status: 0, errorMsg: 'Offer not available', errorCd: 'EMJOC9999E' }],
+    },
+  }));
   const result = await adapter.clip({ offer_id: '1000001', program: 'MF', status: 'unclipped' });
   assert.equal(result.ok, false);
   assert.equal(result.httpStatus, 200);
-  assert.match(result.error, /C=1, L=0/);
+  assert.equal(result.error, 'Offer not available');
 });
 
 test('an already-clipped answer counts as success', async () => {
   const inBody = await signedInAdapter(() => {
-    const reply = clipReply('1000001', 'MF', [0, 0]);
+    const reply = clipReply('1000001', 'MF', 0);
     reply.json.items[0].errorMsg = 'Offer has already been clipped';
     return reply;
   });
@@ -251,7 +268,7 @@ test('the captured already-clipped answer (HTTP 200, status 0, EMJOC4007E) count
   const { adapter } = await signedInAdapter(() => ({
     ok: true,
     status: 200,
-    json: { items: [duplicateItem('C', '123456'), duplicateItem('L', '123456')] },
+    json: { items: [duplicateItem('C', '123456')] },
   }));
   assert.deepEqual(await adapter.clip({ offer_id: '123456', program: 'PD' }), { ok: true, alreadyClipped: true });
 });
