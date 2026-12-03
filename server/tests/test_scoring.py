@@ -247,6 +247,163 @@ def test_top_deals_take_two_to_five(db, scenario):
     assert top_deals([]) == []
 
 
+# Percentages stay at or under 100% -------------------------------------------------------------
+
+
+@pytest.fixture
+def cheap_brand(db):
+    """Fizzo: one $0.92 item, bought 3 times."""
+    history = History(db)
+    history.offer("BRAND-0", brand="Fizzo", status="expired")
+    history.buy({"name": "Fizzo Seltzer Can", "price": 92, "department": "Beverages"}, 3, TODAY)
+    return history
+
+
+def brand_deals(deals):
+    return [d for d in deals if d["tier"] == "brand"]
+
+
+def test_brand_coupon_worth_more_than_its_cheap_item_has_no_percentage(db, cheap_brand):
+    cheap_brand.offer("B-1", brand="Fizzo", name="Fizzo Coupon", value_text="$1.00 OFF")
+    (deal,) = brand_deals(find_deals(db, "safeway", NOW))
+    assert deal["savings_cents"] == 100
+    assert deal["savings_pct"] is None
+    assert deal["usual_price_cents"] is None
+    assert "109" not in deal["why"] and "%" not in deal["why"]
+    assert "$1.00 off, which is more than the $0.92 you typically pay" in deal["why"]
+    assert "pricier items" in deal["why"]
+    # Scored on the dollars alone: $1.00 is a third of a "worth one" $3.00 coupon, not a
+    # maxed-out 109%.
+    assert deal["score"] == score_deal("brand", 3, 100, None)
+    assert deal["score"] < score_deal("brand", 3, 100, 0.25)
+
+
+def test_brand_baseline_is_the_median_item_not_the_cheapest(db, cheap_brand):
+    # Two pricier Fizzo items, each bought once: the median listed price is $4.00, not $0.92.
+    cheap_brand.buy({"name": "Fizzo Cola 12 Pack", "price": 400}, 1, TODAY)
+    cheap_brand.buy({"name": "Fizzo Juice Jug", "price": 600}, 1, TODAY)
+    cheap_brand.offer("B-1", brand="Fizzo", name="Fizzo Coupon", value_text="$1.00 OFF")
+    (deal,) = brand_deals(find_deals(db, "safeway", NOW))
+    assert deal["usual_price_cents"] == 400
+    assert deal["savings_pct"] == 0.25
+    assert "(25% of a typical $4.00 item)" in deal["why"]
+
+
+def test_brand_coupon_minimum_purchase_can_be_the_baseline(db, cheap_brand):
+    cheap_brand.offer(
+        "B-1",
+        brand="Fizzo",
+        name="Fizzo Coupon",
+        value_text="$1.00 OFF",
+        min_purchase_cents=500,
+    )
+    (deal,) = brand_deals(find_deals(db, "safeway", NOW))
+    assert deal["usual_price_cents"] == 500
+    assert deal["savings_pct"] == 0.2
+    assert "(20% of the $5.00 minimum purchase)" in deal["why"]
+
+
+def test_a_small_minimum_does_not_replace_a_bigger_typical_price(db, cheap_brand):
+    cheap_brand.buy({"name": "Fizzo Cola 12 Pack", "price": 1000}, 1, TODAY)
+    cheap_brand.buy({"name": "Fizzo Juice Jug", "price": 1000}, 1, TODAY)
+    cheap_brand.offer(
+        "B-1",
+        brand="Fizzo",
+        name="Fizzo Coupon",
+        value_text="$1.00 OFF",
+        min_purchase_cents=200,
+    )
+    (deal,) = brand_deals(find_deals(db, "safeway", NOW))
+    assert deal["usual_price_cents"] == 1000
+    assert "typical $10.00 item" in deal["why"]
+
+
+def test_department_coupon_with_a_minimum_never_exceeds_100_percent(db, household):
+    for n in range(6):
+        household.buy(
+            {"name": f"Plain Soda {n}", "price": 300, "department": "Beverages"}, 1, TODAY
+        )
+    household.offer(
+        "D-1",
+        name="Any Juice",
+        category="Beverages",
+        value_text="$5.00 OFF",
+        min_purchase_cents=300,
+    )
+    household.offer("D-2", name="Any Soda", category="Beverages", value_text="$1.00 OFF")
+    deals = [d for d in find_deals(db, "safeway", NOW) if d["tier"] == "department"]
+    assert len(deals) == 2
+    for deal in deals:
+        assert deal["savings_pct"] is None or deal["savings_pct"] <= 1
+
+
+def test_no_deal_reports_or_scores_more_than_100_percent(db, cheap_brand):
+    cheap_brand.offer("B-1", brand="Fizzo", name="Fizzo Coupon", value_text="$50.00 OFF")
+    cheap_brand.offer("B-2", brand="Fizzo", name="Fizzo Deal", value_text="150% off")
+    deals = find_deals(db, "safeway", NOW)
+    assert deals
+    assert all(d["savings_pct"] is None or d["savings_pct"] <= 1 for d in deals)
+    assert score_deal("brand", 3, 100, 1.09) == score_deal("brand", 3, 100, 1.0)
+
+
+# Duplicate deals ------------------------------------------------------------------------------
+
+
+def test_identical_offers_under_different_ids_are_one_deal(db, cheap_brand):
+    for offer_id in ("B-1", "B-2"):
+        cheap_brand.offer(
+            offer_id, brand="Fizzo", name="Fizzo Coupon", value_text="$5.00 OFF", ends_at=NEXT_WEEK
+        )
+    deals = find_deals(db, "safeway", NOW)
+    (deal,) = brand_deals(deals)
+    assert [o["vendor_offer_id"] for o in deal["offers"]] == ["B-1", "B-2"]
+    assert "2 offers with identical terms are listed; only one is counted" in deal["why"]
+    assert len(top_deals(deals)) == 1
+
+
+def test_identical_text_offers_that_differ_stay_apart_and_read_differently(db, cheap_brand):
+    cheap_brand.offer(
+        "B-1",
+        brand="Fizzo",
+        name="Fizzo Coupon",
+        value_text="$5.00 OFF",
+        program="MF",
+        ends_at="2026-06-08T06:59:59Z",
+    )
+    cheap_brand.offer(
+        "B-2",
+        brand="Fizzo",
+        name="Fizzo Coupon",
+        value_text="$5.00 OFF",
+        program="SC",
+        ends_at="2026-06-15T06:59:59Z",
+    )
+    top = top_deals(find_deals(db, "safeway", NOW))
+    assert len(top) == 2
+    assert top[0]["deal_text"] == top[1]["deal_text"] == "$5.00 OFF"
+    assert top[0]["why"] != top[1]["why"]
+    by_id = {d["id"]: d["why"] for d in top}
+    assert "MF program" in by_id["offer:B-1"] and "ends 2026-06-08" in by_id["offer:B-1"]
+    assert "SC program" in by_id["offer:B-2"] and "ends 2026-06-15" in by_id["offer:B-2"]
+
+
+def test_distinct_offers_differing_only_in_id_say_which_offer(db, cheap_brand):
+    cheap_brand.offer("B-1", brand="Fizzo", name="Fizzo Coupon", value_text="$5.00 OFF")
+    cheap_brand.offer(
+        "B-2", brand="Fizzo", name="Fizzo Coupon", value_text="$5.00 OFF", promo_type="BASE"
+    )
+    first, second = find_deals(db, "safeway", NOW)
+    assert first["why"] != second["why"]
+    assert "offer B-1" in first["why"] and "offer B-2" in second["why"]
+
+
+def test_one_offer_is_never_listed_twice(db, cheap_brand):
+    cheap_brand.offer("B-1", brand="Fizzo", name="Fizzo Coupon", value_text="$5.00 OFF")
+    deals = find_deals(db, "safeway", NOW)
+    assert top_deals(deals + deals) == top_deals(deals)
+    assert len({d["id"] for d in top_deals(deals + deals)}) == len(top_deals(deals + deals))
+
+
 # Stacking -------------------------------------------------------------------------------------
 
 
