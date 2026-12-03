@@ -4,6 +4,11 @@ Migrations are numbered SQL files in ``coupon_clipper/migrations`` named ``NNNN_
 The database's ``PRAGMA user_version`` holds the number of the last one applied. Each pending
 migration runs inside one ``BEGIN IMMEDIATE`` transaction with the version bump, so a failure
 leaves the database exactly as it was and two processes starting at once cannot both migrate.
+
+Foreign key enforcement is off while migrations run, so a migration can rebuild a table the way
+SQLite documents (create the new table, copy, drop the old one, rename) without the drop
+cascading into child rows. ``PRAGMA foreign_key_check`` runs before the commit instead, and any
+violation rolls the whole migration back. Enforcement is switched back on afterwards.
 """
 
 from __future__ import annotations
@@ -105,6 +110,17 @@ def migrate(conn: sqlite3.Connection, migrations: list[Migration] | None = None)
     target = latest_version(migrations)
     if conn.in_transaction:
         raise MigrationError("migrate() needs a connection with no open transaction")
+    enforcing = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    # Has no effect inside a transaction, so it is set before BEGIN.
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        _migrate_locked(conn, migrations, target)
+    finally:
+        conn.execute(f"PRAGMA foreign_keys = {'ON' if enforcing else 'OFF'}")
+    return schema_version(conn)
+
+
+def _migrate_locked(conn: sqlite3.Connection, migrations: list[Migration], target: int) -> None:
     conn.execute("BEGIN IMMEDIATE")
     try:
         current = schema_version(conn)
@@ -127,7 +143,6 @@ def migrate(conn: sqlite3.Connection, migrations: list[Migration] | None = None)
     except BaseException:
         conn.rollback()
         raise
-    return schema_version(conn)
 
 
 # Flask integration ---------------------------------------------------------------------------

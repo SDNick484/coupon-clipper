@@ -366,3 +366,209 @@ def test_status_page_warns_and_escapes(api, history):
     assert "Data is stale" in page
     assert "&lt;script&gt;alert(1)&lt;/script&gt; $1 Off" in page
     assert "<script>" not in page
+
+
+# Stores: the vendor filter (v2 design section 6.4) ---------------------------------------------
+
+
+@pytest.fixture
+def stores(db, shopped):
+    """Safeway (from ``shopped``) plus a Target history with a saved coupon, a label, and slots.
+    Lunardi's has no data, so ``vendor=all`` leaves it out."""
+    target = History(db, "target")
+    today = now().date()
+    target.buy(
+        {"name": "Tidyco Dish Soap 20 oz", "price": 399, "department": "Household"}, 6, today
+    )
+    soap = target.offer(
+        "9000001",
+        program="circle_coupon",
+        brand="Tidyco",
+        name="Tidyco Dish Soap 20 oz",
+        value_text="$2.00 off",
+        ends_at=iso(now() + timedelta(days=3)),
+        status="clipped",
+    )
+    target.offer("9000002", program="circle_bonus", clip_eligible=0, status="unclipped")
+    run = target.run(now() - timedelta(hours=2), offers_clipped=1)
+    db.execute(
+        "UPDATE runs SET account_label = 'Target (Circle account)', capacity_slots = 75,"
+        " capacity_filled = 41 WHERE id = ?",
+        (run,),
+    )
+    db.commit()
+    target.clip("9000001", now() - timedelta(hours=2), offer_id=soap)
+    target.clip("9000003", now() - timedelta(hours=1), action="unclip")
+    return target
+
+
+def test_summary_for_one_store(api, stores):
+    body = api.get("/api/v1/summary?vendor=target").get_json()
+    assert list(body) == [
+        "vendor",
+        "generated_at",
+        "name",
+        "account_label",
+        "as_of",
+        "freshness",
+        "top_deals",
+        "basket_offers",
+        "counts",
+        "slots",
+    ]
+    assert body["vendor"] == "target"
+    assert body["name"] == "Target"
+    assert body["account_label"] == "Target (Circle account)"
+    assert body["slots"] == {"filled": 41, "total": 75}
+    assert body["freshness"]["ok"] is True
+    assert body["counts"] == {
+        "clipped_this_week": 1,
+        "clipped_total": 1,
+        "offers_available": 2,
+        "not_clip_eligible": 1,
+    }
+    (deal,) = body["top_deals"]
+    assert deal["vendor"] == "target"
+    assert deal["product"]["name"] == "Tidyco Dish Soap 20 oz"
+    assert [o["vendor"] for o in deal["offers"]] == ["target"]
+
+
+def test_summary_for_safeway_by_name_is_tagged_and_has_no_slots(api, stores):
+    body = api.get("/api/v1/summary?vendor=safeway").get_json()
+    assert "slots" not in body
+    assert body["account_label"] is None
+    assert {d["vendor"] for d in body["top_deals"]} == {"safeway"}
+    assert {b["vendor"] for b in body["basket_offers"]} == {"safeway"}
+    # Apart from the tags and the added keys, it is the v1 answer.
+    v1 = api.get("/api/v1/summary").get_json()
+    untagged = [
+        {k: v for k, v in d.items() if k != "vendor"}
+        | {"offers": [{k: v for k, v in o.items() if k != "vendor"} for o in d["offers"]]}
+        for d in body["top_deals"]
+    ]
+    assert untagged == v1["top_deals"]
+    assert body["freshness"] == v1["freshness"]
+
+
+def test_summary_for_all_stores(api, stores):
+    body = api.get("/api/v1/summary?vendor=all").get_json()
+    assert list(body) == ["vendor", "generated_at", "freshness", "top_deals", "stores"]
+    assert body["vendor"] == "all"
+    assert [s["vendor"] for s in body["stores"]] == ["safeway", "target"]
+    assert body["freshness"]["ok"] is True
+    assert body["freshness"]["stores"] == [
+        {"vendor": "safeway", "ok": True, "stale": False},
+        {"vendor": "target", "ok": True, "stale": False},
+    ]
+    assert {d["vendor"] for d in body["top_deals"]} == {"safeway", "target"}
+    scores = [d["score"] for d in body["top_deals"]]
+    assert scores == sorted(scores, reverse=True)
+    target_block = body["stores"][1]
+    assert target_block["slots"] == {"filled": 41, "total": 75}
+    assert "slots" not in body["stores"][0]
+
+
+def test_one_stale_store_does_not_make_the_others_stale(api, db, stores):
+    db.execute("DELETE FROM runs WHERE vendor = 'target'")
+    stores.run(now() - timedelta(days=12))
+    db.commit()
+    body = api.get("/api/v1/summary?vendor=all").get_json()
+    assert body["freshness"]["ok"] is False
+    assert body["freshness"]["stale"] is True
+    assert body["freshness"]["warnings"][0].startswith("Target: Data is stale")
+    by_store = {s["vendor"]: s["freshness"] for s in body["stores"]}
+    assert by_store["safeway"]["ok"] is True
+    assert by_store["target"]["stale"] is True
+    assert api.get("/api/v1/summary").get_json()["freshness"]["ok"] is True
+
+
+def test_signed_out_warning_names_the_store(db, history):
+    target = History(db, "target")
+    target.run(FIXED_NOW - timedelta(hours=2), status="signed_out")
+    fresh = freshness(db, "target", FIXED_NOW)
+    assert fresh["warnings"][1].startswith("Target signed the account out")
+    assert "Sign in to target.com in Chrome" in fresh["warnings"][1]
+    lunardis = History(db, "lunardis")
+    for n in range(5):
+        lunardis.clip(f"F{n}", FIXED_NOW - timedelta(minutes=40 - n), ok=False, http_status=500)
+    assert freshness(db, "lunardis", FIXED_NOW)["warnings"][-1].endswith(
+        "Lunardi's may be throttling or capping clips."
+    )
+
+
+def test_all_stores_with_no_data_is_safeway_and_stale(api):
+    body = api.get("/api/v1/summary?vendor=all").get_json()
+    assert [s["vendor"] for s in body["stores"]] == ["safeway"]
+    assert body["freshness"]["ok"] is False
+    assert body["freshness"]["warnings"][0].startswith("Safeway: No good run")
+    assert body["top_deals"] == []
+
+
+def test_deals_by_store_and_across_stores(api, stores):
+    target = api.get("/api/v1/deals?vendor=target").get_json()
+    assert target["vendor"] == "target"
+    assert [(d["vendor"], d["tier"]) for d in target["deals"]] == [("target", "product")]
+    every = api.get("/api/v1/deals?vendor=all").get_json()
+    assert every["vendor"] == "all"
+    assert list(every["freshness"])[:3] == ["ok", "stale", "stale_after_days"]
+    assert every["total"] == 3
+    assert {d["vendor"] for d in every["deals"]} == {"safeway", "target"}
+    assert [d["id"] for d in api.get("/api/v1/deals?vendor=all&q=soap").get_json()["deals"]] == [
+        target["deals"][0]["id"]
+    ]
+    # The default is still Safeway alone, untagged.
+    v1 = api.get("/api/v1/deals").get_json()
+    assert v1["total"] == 2
+    assert all("vendor" not in d for d in v1["deals"])
+
+
+def test_clips_by_store_and_across_stores(api, stores):
+    body = api.get("/api/v1/clips?vendor=target").get_json()
+    assert body["counts"] == {"clipped": 1, "unclipped": 1, "failed": 0, "runs": 1}
+    assert body["clipped"][0]["vendor"] == "target"
+    assert body["clipped"][0]["action"] == "clip"
+    assert body["unclipped"][0]["vendor_offer_id"] == "9000003"
+    assert body["runs"][0]["account_label"] == "Target (Circle account)"
+    assert body["runs"][0]["capacity_slots"] == 75
+    every = api.get("/api/v1/clips?vendor=all").get_json()
+    assert every["counts"]["clipped"] == 2
+    assert every["failure_streaks"] == {"safeway": 1, "target": 0}
+    assert every["failure_streak"] == 1
+    assert {e["vendor"] for e in every["clipped"]} == {"safeway", "target"}
+    # Unclips are not clips in the default answer either way: Safeway has none.
+    assert api.get("/api/v1/clips").get_json()["counts"] == {"clipped": 1, "failed": 1, "runs": 1}
+
+
+def test_products_by_store_and_across_stores(api, stores):
+    soap = api.get("/api/v1/products?q=soap&vendor=target").get_json()
+    assert soap["vendor"] == "target"
+    assert [(p["vendor"], p["name"]) for p in soap["products"]] == [
+        ("target", "Tidyco Dish Soap 20 oz")
+    ]
+    assert api.get("/api/v1/products?q=soap").get_json()["total"] == 0
+    every = api.get("/api/v1/products?q=cola+soap&vendor=all").get_json()
+    assert every["total"] == 0
+    household = api.get("/api/v1/products?q=tidyco&vendor=all").get_json()
+    assert [p["vendor"] for p in household["products"]] == ["target"]
+    beverages = api.get("/api/v1/products?q=beverages&vendor=all").get_json()
+    assert {p["vendor"] for p in beverages["products"]} == {"safeway"}
+
+
+@pytest.mark.parametrize("path", READ_PATHS)
+def test_every_read_route_takes_vendor_all_and_a_store(api, stores, path):
+    sep = "&" if "?" in path else "?"
+    for vendor in ("all", "safeway", "target", "lunardis"):
+        assert api.get(f"{path}{sep}vendor={vendor}").status_code == 200, vendor
+
+
+def test_status_page_has_a_section_per_store(api, stores):
+    page = api.get("/").get_data(as_text=True)
+    assert '<h2 id="store-safeway">Safeway</h2>' in page
+    assert '<h2 id="store-target">Target</h2>' in page
+    assert "Lunardi" not in page
+    assert "Account: Target (Circle account)" in page
+    assert "Saved-offer slots: 41 of 75" in page
+    assert "Tidyco Dish Soap 20 oz" in page
+    one = api.get("/?vendor=target").get_data(as_text=True)
+    assert "store-safeway" not in one
+    assert "store-target" in one

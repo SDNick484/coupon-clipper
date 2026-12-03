@@ -177,6 +177,19 @@ already in the database are skipped. Keep real exports out of the repo; `.gitign
 
 `coupon-clipper migrate` creates or upgrades the database on its own.
 
+## Changing a store's account
+
+Each store's account is fingerprinted (see the account fingerprint in
+[`docs/api.md`](docs/api.md)): the first account the extension reports for a store is pinned,
+and a different one is refused, so one store's coupons never land on the wrong account. After a
+deliberate account change, clear the pin on the app host, as the service user:
+
+```sh
+su -s /bin/sh coupon-clipper -c '/opt/coupon-clipper/venv/bin/coupon-clipper repin --vendor target'
+```
+
+The next run pins the account it sees. No HTTP route changes a pin.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

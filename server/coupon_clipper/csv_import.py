@@ -274,9 +274,25 @@ def upsert_store(
     ).fetchone()[0]
 
 
-def product_key(bpn: str | None, upc: str) -> str:
-    """Products are keyed by BPN when present, otherwise by UPC (design section 6.2)."""
-    return f"bpn:{bpn}" if bpn else f"upc:{upc}"
+def normalize_name(name: str) -> str:
+    """A receipt line's name as a product key: lowercased, with runs of spaces made one."""
+    return " ".join(name.casefold().split())
+
+
+def product_key(
+    bpn: str | None, upc: str | None, tcin: str | None = None, name: str | None = None
+) -> str:
+    """A product's key: by BPN, else UPC, else TCIN, else normalized name (v2 section 6.1)."""
+    if bpn:
+        return f"bpn:{bpn}"
+    if upc:
+        return f"upc:{upc}"
+    if tcin:
+        return f"tcin:{tcin}"
+    normalized = normalize_name(name or "")
+    if not normalized:
+        raise ValueError("a product needs a BPN, UPC, TCIN, or name")
+    return f"name:{normalized}"
 
 
 def _is_placeholder(name: str | None) -> bool:
@@ -287,32 +303,52 @@ def upsert_product(
     conn: sqlite3.Connection,
     vendor: str,
     *,
-    upc: str,
+    upc: str | None,
     bpn: str | None,
     name: str,
     department: str | None,
+    tcin: str | None = None,
+    dpci: str | None = None,
 ) -> int:
     """Return the product's id, creating it if needed.
 
     A real name replaces the "Item name not found" placeholder; otherwise the first name seen
-    is kept. The non-product flag follows the stored name.
+    is kept. The non-product flag follows the stored name. A TCIN or DPCI the stored product
+    lacks is filled in, never replaced.
     """
-    key = product_key(bpn, upc)
+    key = product_key(bpn, upc, tcin, name)
     row = conn.execute(
-        "SELECT id, name FROM products WHERE vendor = ? AND product_key = ?", (vendor, key)
+        "SELECT id, name, upc FROM products WHERE vendor = ? AND product_key = ?", (vendor, key)
     ).fetchone()
     if row is None:
         cursor = conn.execute(
-            "INSERT INTO products (vendor, product_key, bpn, upc, name, department,"
-            " is_non_product, first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (vendor, key, bpn, upc, name, department, int(is_non_product(upc, name)), utc_now()),
+            "INSERT INTO products (vendor, product_key, bpn, upc, tcin, dpci, name, department,"
+            " is_non_product, first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                vendor,
+                key,
+                bpn,
+                upc,
+                tcin,
+                dpci,
+                name,
+                department,
+                int(is_non_product(upc, name)),
+                utc_now(),
+            ),
         )
         return cursor.lastrowid
     if _is_placeholder(row["name"]) and not _is_placeholder(name):
         conn.execute(
             "UPDATE products SET name = ?, department = coalesce(?, department),"
             " is_non_product = ? WHERE id = ?",
-            (name, department, int(is_non_product(upc, name)), row["id"]),
+            (name, department, int(is_non_product(upc or row["upc"], name)), row["id"]),
+        )
+    if tcin or dpci:
+        conn.execute(
+            "UPDATE products SET tcin = coalesce(tcin, ?), dpci = coalesce(dpci, ?)"
+            " WHERE id = ? AND (tcin IS NULL OR dpci IS NULL)",
+            (tcin, dpci, row["id"]),
         )
     return row["id"]
 

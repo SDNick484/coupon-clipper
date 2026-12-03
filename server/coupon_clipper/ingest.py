@@ -15,6 +15,10 @@ Receipts, offers, clip events, prices, and run records are de-duplicated by vend
 their natural key), so a re-post or two overlapping runs are safe. Auth is the app-wide rule
 in ``auth.py``; nothing here relaxes it.
 
+Every route that names a vendor also applies the account fingerprint (``fingerprint.py``): a
+request carrying ``X-Account-Fingerprint`` pins the vendor's account or must match the pin,
+or it is refused with 409 ``account_mismatch`` before anything is written.
+
 Tests replace ``now`` to move the clock.
 """
 
@@ -32,8 +36,8 @@ from typing import Any
 from flask import Blueprint, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from coupon_clipper import db
-from coupon_clipper.csv_import import upsert_product, upsert_store
+from coupon_clipper import db, fingerprint
+from coupon_clipper.csv_import import ITEM_NAME_NOT_FOUND, upsert_product, upsert_store
 from coupon_clipper.offer_prices import derive_price_observations
 
 bp = Blueprint("ingest", __name__, url_prefix="/api/v1")
@@ -53,18 +57,33 @@ MAX_RECEIPTS = 100
 MAX_LINE_ITEMS = 500
 MAX_DISCOUNTS = 20
 MAX_OFFERS = 5000
+# Qualifying UPCs on one offer (AppCard's upcList).
+MAX_OFFER_UPCS = 1000
 # The extension's offline queue holds at most 2,000 events (design section 5.4).
 MAX_CLIP_EVENTS = 2000
 MAX_PRICES = 2000
 MAX_RUN_ERRORS = 100
+# The owner's own label for a store's account, for example "Target (Circle account)".
+MAX_ACCOUNT_LABEL = 60
 
 LEASE_DURATION = timedelta(minutes=30)
 # Price targets: products bought in this many months (design section 5.4, step 5).
 PRICE_TARGET_MONTHS = 12
 
-# Offer programs the extension clips (design section 5.4, step 4). Everything else is recorded
-# with clip_eligible = 0.
-CLIP_ALLOWLIST: dict[str, frozenset[str]] = {"safeway": frozenset({"SC", "MF", "PD"})}
+# Offer programs the extension clips (design section 5.4, step 4; v2 section 5.1). Everything
+# else is recorded with clip_eligible = 0. Target's programs are its "Coupon:" and "Bonus:"
+# offers; an auto-applied one needs no save, so it is never eligible.
+CLIP_ALLOWLIST: dict[str, frozenset[str]] = {
+    "safeway": frozenset({"SC", "MF", "PD"}),
+    "target": frozenset({"circle_coupon", "circle_bonus"}),
+    "lunardis": frozenset({"appcard"}),
+}
+# Vendors whose offers must also carry an allowed program_type (AppCard's offerType). A type
+# not listed fails safe: recorded, never clipped. Widen it here, by a reviewed change, once a
+# type is known not to spend points.
+CLIP_ALLOWLIST_TYPES: dict[str, frozenset[str]] = {
+    "lunardis": frozenset({"buy_x_get_y_at_z_dollars_off_trig_list"}),
+}
 
 # Validation errors listed in one response, at most.
 MAX_ERROR_DETAILS = 20
@@ -362,6 +381,34 @@ def require_vendor(conn: sqlite3.Connection, vendor: str, path: str) -> None:
         raise Invalid([{"field": path, "message": "unknown vendor"}])
 
 
+def fingerprint_header() -> str | None:
+    """The request's ``X-Account-Fingerprint``, checked, or None when it is absent."""
+    values = request.headers.getlist(fingerprint.HEADER)
+    if not values:
+        return None
+    path = f"header.{fingerprint.HEADER}"
+    if len(values) > 1:
+        raise Invalid([{"field": path, "message": "given more than once"}])
+    if not fingerprint.DIGEST.fullmatch(values[0]):
+        raise Invalid([{"field": path, "message": "must be 64 lowercase hex digits"}])
+    return values[0]
+
+
+def account_gate(conn: sqlite3.Connection, vendor: str) -> None:
+    """Pin or check the account fingerprint inside the route's write transaction."""
+    fingerprint.check(conn, vendor, fingerprint_header())
+
+
+def gated_read(vendor: str, path: str) -> sqlite3.Connection:
+    """For the GET routes: check the vendor and, when the header is present, the account."""
+    conn = db.get_db()
+    require_vendor(conn, vendor, path)
+    if fingerprint_header() is not None:
+        with write_transaction() as conn:
+            account_gate(conn, vendor)
+    return conn
+
+
 @contextmanager
 def write_transaction() -> Iterator[sqlite3.Connection]:
     """One ``BEGIN IMMEDIATE`` transaction on the request's connection."""
@@ -387,6 +434,13 @@ def _invalid(exc: Invalid):
     return response
 
 
+@bp.errorhandler(fingerprint.AccountMismatch)
+def _account_mismatch(exc: fingerprint.AccountMismatch):
+    response = jsonify(error="account_mismatch", vendor=exc.vendor)
+    response.status_code = 409
+    return response
+
+
 @bp.errorhandler(RequestEntityTooLarge)
 def _too_large(_exc: RequestEntityTooLarge):
     response = jsonify(error="request body too large", limit_bytes=request.max_content_length)
@@ -400,13 +454,26 @@ def _too_large(_exc: RequestEntityTooLarge):
 @bp.get("/known-receipts")
 def known_receipts():
     vendor = check_query({"vendor": VENDOR})["vendor"]
-    conn = db.get_db()
-    require_vendor(conn, vendor, "query.vendor")
+    conn = gated_read(vendor, "query.vendor")
     rows = conn.execute(
         "SELECT vendor_receipt_id FROM receipts WHERE vendor = ? ORDER BY vendor_receipt_id",
         (vendor,),
     )
     return jsonify(vendor=vendor, receipt_ids=[row[0] for row in rows])
+
+
+# Account fingerprint salt -------------------------------------------------------------------
+
+
+@bp.get("/fingerprint-salt")
+def fingerprint_salt():
+    """The vendor's salt, created on the first call. The fingerprint header is not checked
+    here: the extension needs the salt before it can compute one."""
+    vendor = check_query({"vendor": VENDOR})["vendor"]
+    with write_transaction() as conn:
+        require_vendor(conn, vendor, "query.vendor")
+        salt = fingerprint.get_or_create_salt(conn, vendor)
+    return jsonify(vendor=vendor, salt=salt)
 
 
 # Receipts -----------------------------------------------------------------------------------
@@ -415,13 +482,15 @@ DISCOUNT = Obj({"type": Str(64), "amount_cents": CENTS})
 
 LINE_ITEM = Obj(
     required={
-        "upc": VENDOR_ID,
         "name": Str(200),
         "quantity": Num(0, 100_000),
         "weight_item": Bool(),
     },
     optional={
+        "upc": VENDOR_ID,
         "bpn": VENDOR_ID,
+        "tcin": VENDOR_ID,
+        "dpci": VENDOR_ID,
         "department": Str(100),
         "regular_price_cents": CENTS,
         "discount_cents": CENTS,
@@ -496,12 +565,14 @@ def _insert_receipt(conn: sqlite3.Connection, vendor: str, receipt: dict, at: st
             bpn=item["bpn"],
             name=item["name"],
             department=item["department"],
+            tcin=item["tcin"],
+            dpci=item["dpci"],
         )
         line_pk = conn.execute(
-            "INSERT INTO line_items (vendor, receipt_id, line_no, product_id, upc, bpn, name,"
-            " department, quantity, weight_item, regular_price_cents, discount_cents,"
-            " reduced_price_cents, regular_total_cents, discount_total_cents,"
-            " reduced_total_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO line_items (vendor, receipt_id, line_no, product_id, upc, bpn, tcin,"
+            " dpci, name, department, quantity, weight_item, regular_price_cents,"
+            " discount_cents, reduced_price_cents, regular_total_cents, discount_total_cents,"
+            " reduced_total_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 vendor,
                 receipt_pk,
@@ -509,6 +580,8 @@ def _insert_receipt(conn: sqlite3.Connection, vendor: str, receipt: dict, at: st
                 product_pk,
                 item["upc"],
                 item["bpn"],
+                item["tcin"],
+                item["dpci"],
                 item["name"],
                 item["department"],
                 item["quantity"],
@@ -541,6 +614,7 @@ def post_receipts():
     new = skipped = items = 0
     with write_transaction() as conn:
         require_vendor(conn, vendor, "vendor")
+        account_gate(conn, vendor)
         for receipt in body["receipts"]:
             exists = conn.execute(
                 "SELECT 1 FROM receipts WHERE vendor = ? AND vendor_receipt_id = ?",
@@ -580,6 +654,10 @@ OFFER = Obj(
         ),
         "starts_at": Timestamp(),
         "ends_at": Timestamp(),
+        "is_storewide": Bool(),
+        "redemption_limit": Int(0, 1_000_000),
+        "auto_applied": Bool(),
+        "upc_list": List(VENDOR_ID, max_items=MAX_OFFER_UPCS),
     },
 )
 
@@ -606,7 +684,24 @@ _OFFER_COLUMNS = (
     "ends_at",
     "status",
     "clip_eligible",
+    "is_storewide",
+    "redemption_limit",
+    "auto_applied",
 )
+
+
+def _flag(value: bool | None) -> int | None:
+    return None if value is None else int(value)
+
+
+def is_clip_eligible(vendor: str, offer: dict) -> bool:
+    """Whether the extension may clip this offer (``CLIP_ALLOWLIST`` and its type list)."""
+    if offer["program"] not in CLIP_ALLOWLIST.get(vendor, frozenset()):
+        return False
+    if offer.get("auto_applied"):
+        return False
+    types = CLIP_ALLOWLIST_TYPES.get(vendor)
+    return types is None or offer.get("program_type") in types
 
 
 def _offer_values(vendor: str, offer: dict, at: str) -> dict[str, Any]:
@@ -614,15 +709,48 @@ def _offer_values(vendor: str, offer: dict, at: str) -> dict[str, Any]:
     status = offer["status"]
     if offer["ends_at"] and offer["ends_at"] < at:
         status = "expired"
-    allowlist = CLIP_ALLOWLIST.get(vendor, frozenset())
     return {
         **{key: offer[key] for key in _OFFER_COLUMNS if key in offer},
         "continuity_progress": continuity.get("progress"),
         "continuity_target": continuity.get("target"),
         "continuity_units": continuity.get("units"),
         "status": status,
-        "clip_eligible": int(offer["program"] in allowlist),
+        "clip_eligible": int(is_clip_eligible(vendor, offer)),
+        "is_storewide": _flag(offer["is_storewide"]),
+        "auto_applied": _flag(offer["auto_applied"]),
     }
+
+
+def _saved_by(status: str, current: str | None) -> str | None:
+    """Who saved the offer, after a snapshot shows ``status`` (see the offers table)."""
+    if status == "clipped":
+        return current or "person"
+    if status == "unclipped":
+        return None
+    return current
+
+
+def _product_for_upc(conn: sqlite3.Connection, vendor: str, upc: str) -> int:
+    """The vendor's product with this UPC, created under its ``upc:`` key if there is none."""
+    row = conn.execute(
+        "SELECT id FROM products WHERE vendor = ? AND upc = ? ORDER BY id LIMIT 1", (vendor, upc)
+    ).fetchone()
+    if row is not None:
+        return row["id"]
+    return upsert_product(
+        conn, vendor, upc=upc, bpn=None, name=ITEM_NAME_NOT_FOUND, department=None
+    )
+
+
+def _set_offer_products(
+    conn: sqlite3.Connection, vendor: str, offer_pk: int, upcs: list[str]
+) -> None:
+    """Replace the offer's qualifying products with the ones ``upcs`` names."""
+    conn.execute("DELETE FROM offer_products WHERE offer_id = ?", (offer_pk,))
+    conn.executemany(
+        "INSERT OR IGNORE INTO offer_products (vendor, offer_id, product_id) VALUES (?, ?, ?)",
+        [(vendor, offer_pk, _product_for_upc(conn, vendor, upc)) for upc in dict.fromkeys(upcs)],
+    )
 
 
 @bp.post("/offers")
@@ -633,23 +761,39 @@ def post_offers():
     moment = now()
     at = stamp(moment)
     new = changed = unchanged = prices_observed = 0
+    upc_lists: list[tuple[str, list[str]]] = []
     columns = ", ".join(_OFFER_COLUMNS)
     with write_transaction() as conn:
         require_vendor(conn, vendor, "vendor")
+        account_gate(conn, vendor)
         for offer in body["offers"]:
             values = _offer_values(vendor, offer, at)
             row = conn.execute(
-                f"SELECT id, {columns} FROM offers WHERE vendor = ? AND vendor_offer_id = ?",  # noqa: S608
+                f"SELECT id, saved_by, {columns} FROM offers"  # noqa: S608
+                " WHERE vendor = ? AND vendor_offer_id = ?",
                 (vendor, offer["offer_id"]),
             ).fetchone()
+            if offer["upc_list"] is not None:
+                upc_lists.append((offer["offer_id"], offer["upc_list"]))
+            saved_by = _saved_by(values["status"], row["saved_by"] if row else None)
             if row is None:
                 conn.execute(
-                    f"INSERT INTO offers (vendor, vendor_offer_id, {columns}, first_seen,"  # noqa: S608
-                    f" last_seen) VALUES (?, ?, {', '.join('?' * len(_OFFER_COLUMNS))}, ?, ?)",
-                    (vendor, offer["offer_id"], *(values[c] for c in _OFFER_COLUMNS), at, at),
+                    f"INSERT INTO offers (vendor, vendor_offer_id, {columns}, saved_by,"  # noqa: S608
+                    f" first_seen, last_seen)"
+                    f" VALUES (?, ?, {', '.join('?' * len(_OFFER_COLUMNS))}, ?, ?, ?)",
+                    (
+                        vendor,
+                        offer["offer_id"],
+                        *(values[c] for c in _OFFER_COLUMNS),
+                        saved_by,
+                        at,
+                        at,
+                    ),
                 )
                 new += 1
                 continue
+            if saved_by != row["saved_by"]:
+                conn.execute("UPDATE offers SET saved_by = ? WHERE id = ?", (saved_by, row["id"]))
             if any(row[c] != values[c] for c in _OFFER_COLUMNS):
                 assignments = ", ".join(f"{c} = ?" for c in _OFFER_COLUMNS)
                 conn.execute(
@@ -666,6 +810,13 @@ def post_offers():
             " AND vendor_offer_id NOT IN (SELECT value FROM json_each(?))",
             (vendor, json.dumps([o["offer_id"] for o in body["offers"]])),
         ).rowcount
+        # Qualifying UPCs (AppCard's upcList), for offers that sent a list.
+        for offer_id, upcs in upc_lists:
+            offer_pk = conn.execute(
+                "SELECT id FROM offers WHERE vendor = ? AND vendor_offer_id = ?",
+                (vendor, offer_id),
+            ).fetchone()["id"]
+            _set_offer_products(conn, vendor, offer_pk, upcs)
         # Price-type offers become price observations (see offer_prices.py), in the same
         # transaction, so a failure here refuses the snapshot whole.
         prices_observed = derive_price_observations(conn, vendor, moment)
@@ -687,7 +838,11 @@ CLIP_EVENT = Obj(
         "clipped_at": Timestamp(),
         "result": Str(8, choices=("ok", "error")),
     },
-    optional={"http_status": HTTP_STATUS, "error": Str(500, multiline=True)},
+    optional={
+        "http_status": HTTP_STATUS,
+        "error": Str(500, multiline=True),
+        "action": Str(8, choices=("clip", "unclip")),
+    },
 )
 
 CLIP_EVENTS_BODY = Obj(
@@ -706,15 +861,17 @@ def post_clip_events():
     new = duplicate = 0
     with write_transaction() as conn:
         require_vendor(conn, vendor, "vendor")
+        account_gate(conn, vendor)
         for event in body["events"]:
+            action = event["action"] or "clip"
             offer = conn.execute(
                 "SELECT id, status FROM offers WHERE vendor = ? AND vendor_offer_id = ?",
                 (vendor, event["offer_id"]),
             ).fetchone()
             inserted = conn.execute(
                 "INSERT OR IGNORE INTO clip_events (vendor, vendor_offer_id, offer_id,"
-                " clipped_at, result, http_status, error, machine)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " clipped_at, result, http_status, error, machine, action)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     vendor,
                     event["offer_id"],
@@ -724,14 +881,25 @@ def post_clip_events():
                     event["http_status"],
                     event["error"],
                     machine,
+                    action,
                 ),
             ).rowcount
             if not inserted:
                 duplicate += 1
                 continue
             new += 1
-            if offer and event["result"] == "ok" and offer["status"] == "unclipped":
-                conn.execute("UPDATE offers SET status = 'clipped' WHERE id = ?", (offer["id"],))
+            if not offer or event["result"] != "ok" or offer["status"] == "expired":
+                continue
+            if action == "clip":
+                conn.execute(
+                    "UPDATE offers SET status = 'clipped', saved_by = 'extension' WHERE id = ?",
+                    (offer["id"],),
+                )
+            elif offer["status"] == "clipped":
+                conn.execute(
+                    "UPDATE offers SET status = 'unclipped', saved_by = NULL WHERE id = ?",
+                    (offer["id"],),
+                )
     return jsonify(events_new=new, events_duplicate=duplicate)
 
 
@@ -753,8 +921,7 @@ def _months_before(day: date, months: int) -> date:
 @bp.get("/price-targets")
 def price_targets():
     vendor = check_query({"vendor": VENDOR})["vendor"]
-    conn = db.get_db()
-    require_vendor(conn, vendor, "query.vendor")
+    conn = gated_read(vendor, "query.vendor")
     since = _months_before(now().date(), PRICE_TARGET_MONTHS).isoformat()
     rows = conn.execute(
         "SELECT p.id, p.upc, p.bpn, p.name, p.department,"
@@ -822,6 +989,7 @@ def post_prices():
     new = duplicate = unknown = 0
     with write_transaction() as conn:
         require_vendor(conn, vendor, "vendor")
+        account_gate(conn, vendor)
         store_pk = upsert_store(conn, vendor, body["store_id"])
         for obs in body["observations"]:
             known = conn.execute(
@@ -886,6 +1054,7 @@ def claim_lease():
     moment = now()
     with write_transaction() as conn:
         require_vendor(conn, vendor, "vendor")
+        account_gate(conn, vendor)
         held = conn.execute(
             "SELECT machine, acquired_at, expires_at FROM run_leases WHERE vendor = ?",
             (vendor,),
@@ -917,6 +1086,7 @@ def release_lease():
     moment = now()
     with write_transaction() as conn:
         require_vendor(conn, vendor, "query.vendor")
+        account_gate(conn, vendor)
         held = conn.execute(
             "SELECT machine, acquired_at, expires_at FROM run_leases WHERE vendor = ?",
             (vendor,),
@@ -961,6 +1131,9 @@ RUN_BODY = Obj(
         "clip_failures": COUNT,
         "prices_observed": COUNT,
         "errors": List(RUN_ERROR, max_items=MAX_RUN_ERRORS),
+        "account_label": Str(MAX_ACCOUNT_LABEL),
+        "capacity_slots": COUNT,
+        "capacity_filled": COUNT,
     },
 )
 
@@ -979,10 +1152,12 @@ def post_run():
         )
     with write_transaction() as conn:
         require_vendor(conn, vendor, "vendor")
+        account_gate(conn, vendor)
         cursor = conn.execute(
             "INSERT OR IGNORE INTO runs (vendor, machine, extension_version, started_at,"
             " ended_at, status, receipts_new, offers_seen, offers_clipped, clip_failures,"
-            " prices_observed, errors, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " prices_observed, errors, received_at, account_label, capacity_slots,"
+            " capacity_filled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 vendor,
                 machine,
@@ -997,6 +1172,9 @@ def post_run():
                 body["prices_observed"] or 0,
                 errors,
                 stamp(now()),
+                body["account_label"],
+                body["capacity_slots"],
+                body["capacity_filled"],
             ),
         )
         duplicate = cursor.rowcount == 0

@@ -196,10 +196,11 @@ class History:
         machine: str = "laptop",
         http_status: int | None = None,
         error: str | None = None,
+        action: str = "clip",
     ) -> None:
         self.conn.execute(
             "INSERT INTO clip_events (vendor, vendor_offer_id, offer_id, clipped_at, result,"
-            " http_status, error, machine) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " http_status, error, machine, action) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 self.vendor,
                 vendor_offer_id,
@@ -209,6 +210,7 @@ class History:
                 http_status,
                 error,
                 machine,
+                action,
             ),
         )
         self.conn.commit()

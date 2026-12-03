@@ -153,6 +153,31 @@ def test_healthz_is_behind_the_rule(api):
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/fingerprint-salt?vendor=target",
+        "/api/v1/summary?vendor=all",
+        "/api/v1/deals?vendor=target",
+        "/api/v1/clips?vendor=lunardis",
+        "/api/v1/products?q=soap&vendor=all",
+        "/?vendor=all",
+    ],
+)
+def test_store_routes_are_behind_the_rule(api, path):
+    assert api.get(path).status_code == 200
+    assert api.get(path, via="tunnel").status_code == 200
+    assert api.get(path, via="tunnel", jwt=None).status_code == 401
+    assert api.get(path, via="outside").status_code == 401
+
+
+def test_an_account_fingerprint_is_not_an_identity(api):
+    header = {"X-Account-Fingerprint": "ab" * 32}
+    assert whoami(api, via="tunnel", jwt=None, headers=header)[0] == 401
+    assert whoami(api, via="outside", headers=header)[0] == 401
+    assert whoami(api, headers=header) == (200, {"kind": "lan", "subject": None})
+
+
+@pytest.mark.parametrize(
     ("remote", "trusted"),
     [
         ("192.0.2.10", True),
