@@ -500,3 +500,15 @@ test('failed and signed_out runs are not good; ok and clip_errors are', async ()
   assert.equal(result.status, 'failed');
   assert.equal((await deps.state.read()).lastGoodRunAt, null);
 });
+
+test('what happened to the session tab is noted in the run record without failing the run', async () => {
+  const { deps, adapter } = makeDeps();
+  const notes = ['Chrome replaced the safeway.com tab during the run (a new tab id); the run followed it'];
+  adapter.takeTabEvents = () => notes.splice(0);
+  const result = await performRun(deps);
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(
+    result.record.errors.filter((e) => e.step === 'session').map((e) => e.message),
+    ['Chrome replaced the safeway.com tab during the run (a new tab id); the run followed it'],
+  );
+});
