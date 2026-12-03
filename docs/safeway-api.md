@@ -110,15 +110,16 @@ Request:
 
 ```json
 {"items":[
-  {"clipType":"C","itemId":"<offerId>","itemType":"<offerPgm>"}
+  {"clipType":"C","itemId":"<offerId>","itemType":"<offerPgm>"},
+  {"clipType":"L","itemId":"<offerId>","itemType":"<offerPgm>"}
 ]}
 ```
 
-The extension sends `C` only. `C` clips the offer; `L` adds it to the owner's shopping list. The
-site's own button sends both (`C` and `L`), so a clip made there also fills the list. The extension
-leaves `L` out because the owner does not use the list and does not want it filled. Whether Safeway
-accepts a `C`-only request is not yet confirmed against the live site: the next live run shows it
-(clip failures would say so, and the stop rule ends clipping after 5 in a row).
+`C` clips the offer and `L` adds it to the shopping list. The site sends both, and so does the
+extension: Safeway requires the pair. A request with the `C` item alone was tried in a live run
+on 2026-12-02 and refused for every offer, with HTTP 200, `status` 0 on the `C` item, and the
+message "Invalid clipType=C clip detected, missing clipType=L pair". So every clipped offer also
+lands on the shopping list, as it does when clipping on the site.
 
 Response (HTTP 200):
 
@@ -129,8 +130,8 @@ Response (HTTP 200):
 ]}
 ```
 
-Success is the `C` item for the offer with `status` equal to 1. The extension needs no `L` item, so
-the `L` item in the site's response does not decide the result. One real clip was made during capture.
+Success is the `C` item for the offer with `status` equal to 1. The `L` item's status does not
+decide the result: the offer is clipped either way. One real clip was made during capture.
 
 **Already clipped** (captured 2026-12-02 by resending the clip request for an offer that had just
 been clipped). Still HTTP 200, but each item has `status` 0 and carries an error code and

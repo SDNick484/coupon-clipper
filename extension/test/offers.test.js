@@ -107,7 +107,7 @@ test('epoch milliseconds become UTC timestamps the server takes', () => {
   assert.equal(epochToIso(''), null);
 });
 
-test('clip responses: a C item for the offer with status 1 is success, with no L item needed', () => {
+test('clip responses: a C item for the offer with status 1 is success, whatever the L item says', () => {
   const cOnly = (s1, id = '1000001') => ({ items: [{ clipType: 'C', itemId: id, itemType: 'MF', status: s1 }] });
   const withList = (s1, s2, id = '1000001') => ({
     items: [
