@@ -1,6 +1,6 @@
-// Pure functions that turn Target's order history responses into the payload shapes in
-// docs/api.md "## Ingest" (docs/target-api.md "Purchase history"). Target's raw payload is
-// dropped here and never stored or forwarded.
+// Pure functions that turn Target's order history, offer grid, and saved-offer responses into the
+// payload shapes in docs/api.md "## Ingest" (docs/target-api.md "Purchase history", "Offers",
+// and "Saved offers"). Target's raw payload is dropped here and never stored or forwarded.
 //
 // Each output field is built from named input fields only, so nothing else in a response can
 // reach the server. That is the privacy rule for this store: the guest ID, the `addresses` and
@@ -10,18 +10,20 @@
 //
 // UNVERIFIED against a live response (docs/target-api.md says what was captured): the placement
 // of `guest_id`, the online order number's field name, the time zone of `placed_date`, and the
-// sign of `summary.total_adjustments`. The fixtures under test/fixtures/target-*.json follow the
-// captured shapes with synthetic values.
-//
-// A place for #43 (saving offers): the offer and saved-offer normalizers go at the bottom of
-// this file, after the receipt section, and reuse the helpers imported here.
+// sign of `summary.total_adjustments`. For offers: whether `expiration_date` is the last day the
+// offer can be used (it is read as such), and the saved-offer entries' field names beyond
+// `offer_id`. The fixtures under test/fixtures/target-*.json follow the captured shapes with
+// synthetic values.
 
 import {
   MAX_LINE_ITEMS,
+  MAX_OFFER_DESCRIPTION,
+  MAX_OFFER_NAME,
   NormalizeError,
   UNNAMED_ITEM,
   cleanId,
   cleanText,
+  epochToIso,
   normalizeDate,
   normalizeTime,
   parseCents,
@@ -292,4 +294,152 @@ export function guestIdFrom(json) {
     }
   }
   return null;
+}
+
+// ---- Offers ("Coupons to apply", docs/target-api.md "Offers") -----------------------------
+
+// The offer programs (v2 design 5.1 and the server's allowlist in docs/api.md): "Coupon:" offers
+// are brand coupons and "Bonus:" offers are category spend offers. An offer that says neither
+// is recorded as circle_other, which no allowlist names, so it is never saved.
+export const PROGRAM_COUPON = 'circle_coupon';
+export const PROGRAM_BONUS = 'circle_bonus';
+export const PROGRAM_OTHER = 'circle_other';
+
+function programOf(raw) {
+  const message = isObject(raw.message) ? raw.message : {};
+  for (const value of [pick(message, 'short_description'), pick(raw, 'title')]) {
+    if (typeof value !== 'string') continue;
+    if (/^\s*coupon\s*:/i.test(value)) return PROGRAM_COUPON;
+    if (/^\s*bonus\s*:/i.test(value)) return PROGRAM_BONUS;
+  }
+  return PROGRAM_OTHER;
+}
+
+// "$15 off when you spend $50 on Homecare items" to 5000: the spend threshold of a bonus offer,
+// from the description, then the value, title, and subtitle. Null when none names one.
+export function minPurchaseCents(raw) {
+  for (const value of [pick(raw, 'offer_description'), pick(raw, 'value'), pick(raw, 'title'), pick(raw, 'subtitle')]) {
+    if (typeof value !== 'string') continue;
+    const found = value.match(/\bspend\s+(?:at\s+least\s+)?\$\s?(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)/i);
+    if (found) {
+      const cents = parseCents(found[1]);
+      if (cents !== null && cents > 0) return cents;
+    }
+  }
+  return null;
+}
+
+// The UTC offset of `timeZone` at instant `ms`, in milliseconds (undefined: this machine's zone).
+function zoneOffsetMs(ms, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(ms));
+  const get = (type) => Number(parts.find((p) => p.type === type).value);
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+// "2026-12-09" to the last second of that day in `timeZone`, as UTC ISO ending in Z, or null.
+// Target shows the date as the offer's last day, so the offer stays current all that day.
+export function endOfDayIso(value, timeZone) {
+  if (typeof value !== 'string') return null;
+  const found = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!found || normalizeDate(found[0]) === null) return null;
+  const wall = Date.UTC(Number(found[1]), Number(found[2]) - 1, Number(found[3]), 23, 59, 59);
+  try {
+    let ms = wall - zoneOffsetMs(wall, timeZone);
+    ms = wall - zoneOffsetMs(ms, timeZone); // once more, for a day with a clock change
+    return new Date(ms).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+function intIn(value, min, max) {
+  const number = typeof value === 'string' && /^\d{1,9}$/.test(value.trim()) ? Number(value) : value;
+  return Number.isInteger(number) && number >= min && number <= max ? number : null;
+}
+
+// One `circle_offer` from the grid to the POST /api/v1/offers shape. Returns null for an offer
+// that is not active (the grid's own word; anything else is not current), and throws
+// NormalizeError for one with no usable ID. Only the fields named here are read.
+export function normalizeTargetOffer(raw, { timeZone } = {}) {
+  if (!isObject(raw)) throw new NormalizeError('offer is not an object');
+  const offer_id = cleanId(pick(raw, 'id'));
+  if (offer_id === null) throw new NormalizeError('offer has no usable id');
+  const status = pick(raw, 'offer_status');
+  if (typeof status !== 'string' || status.trim().toLowerCase() !== 'active') return null;
+
+  const offer = { offer_id, program: programOf(raw), status: raw.added === true ? 'clipped' : 'unclipped' };
+  const texts = [
+    ['name', pick(raw, 'title'), MAX_OFFER_NAME],
+    ['description', pick(raw, 'offer_description'), MAX_OFFER_DESCRIPTION],
+    ['value_text', pick(raw, 'value'), 200],
+  ];
+  for (const [field, value, max] of texts) {
+    const text = typeof value === 'string' ? cleanText(decodeEntities(value), max) : null;
+    if (text !== null) offer[field] = text;
+  }
+  const minimum = minPurchaseCents(raw);
+  if (minimum !== null) offer.min_purchase_cents = minimum;
+  const ends = endOfDayIso(pick(raw, 'expiration_date'), timeZone) ?? epochSecondsIso(pick(raw, 'expiration_time'));
+  if (ends !== null) offer.ends_at = ends;
+  for (const field of ['is_storewide', 'auto_applied']) {
+    if (typeof raw[field] === 'boolean') offer[field] = raw[field];
+  }
+  const limit = intIn(pick(raw, 'redemption_limit'), 0, 1_000_000);
+  if (limit !== null) offer.redemption_limit = limit;
+  return offer;
+}
+
+function epochSecondsIso(value) {
+  const seconds = intIn(value, 1, 9_999_999_999);
+  return seconds === null ? null : epochToIso(seconds * 1000);
+}
+
+// One page of the offer grid: { offers (the raw circle_offer objects), nextToken, total }.
+// Anything else is refused.
+export function offerPageFrom(json) {
+  const data = isObject(json) && isObject(json.data) ? json.data : null;
+  const deals = data && isObject(data.recommended_deals) ? data.recommended_deals : null;
+  if (!deals || !Array.isArray(deals.deals)) throw new NormalizeError('unrecognized offer list response');
+  const pagination = isObject(deals.pagination) ? deals.pagination : {};
+  const token = pagination.next_token;
+  return {
+    offers: deals.deals.map((deal) => (isObject(deal) ? deal.circle_offer : undefined)),
+    nextToken: typeof token === 'string' && token !== '' && token.length <= 2000 ? token : null,
+    total: intIn(pagination.estimated_total_rec_count, 0, 100_000),
+  };
+}
+
+// ---- Saved offers and the slot cap (docs/target-api.md "Saved offers") ------------------
+
+// The saved-offers GET to { slots, filled, saved }: the account's own cap
+// (`user_meta_data.total_earned_slots`, never a hard-coded 75), the slots in use, and the IDs of
+// the offers saved now, by anyone. `slots` is null when the response gives no cap. Only the
+// offer IDs and the two counts are read; nothing else in the response leaves this function.
+export function savedOffersFrom(json) {
+  const first = Array.isArray(json) ? json[0] : json;
+  if (!isObject(first)) throw new NormalizeError('unrecognized saved offers response');
+  const meta = isObject(first.user_meta_data) ? first.user_meta_data : {};
+  const entries = Array.isArray(first.offers) ? first.offers : [];
+  const saved = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    if (!isObject(entry) || entry.added === false) continue;
+    const id = cleanId(pick(entry, 'offer_id', 'id'));
+    if (id === null || seen.has(id)) continue;
+    seen.add(id);
+    saved.push(id);
+  }
+  const slots = intIn(meta.total_earned_slots, 0, 1_000_000);
+  const filled = intIn(meta.total_filled_slots, 0, 1_000_000);
+  return { slots, filled: filled ?? saved.length, saved };
 }

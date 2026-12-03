@@ -31,13 +31,26 @@ export function emptyState() {
 }
 
 // What the popup shows for counts and errors: the run in flight while one is going, the last
-// finished run otherwise. `counts` is null before any run has reported.
+// finished run otherwise. `counts` is null before any run has reported. `capacity` is a store's
+// saved-offer slots ({ slots, filled }, Target) from the latest run that read them, or null.
 export function progressView(s) {
   if (s.running && s.live) {
-    return { inProgress: true, counts: s.live.counts, errors: s.live.errors || [], lastStep: s.live.lastStep || null };
+    return {
+      inProgress: true,
+      counts: s.live.counts,
+      errors: s.live.errors || [],
+      lastStep: s.live.lastStep || null,
+      capacity: s.live.capacity || (s.lastRun && s.lastRun.capacity) || null,
+    };
   }
   const run = s.lastRun;
-  return { inProgress: false, counts: run ? run.counts : null, errors: run ? run.errors : [], lastStep: null };
+  return {
+    inProgress: false,
+    counts: run ? run.counts : null,
+    errors: run ? run.errors : [],
+    lastStep: null,
+    capacity: (run && run.capacity) || null,
+  };
 }
 
 // The reason a store needs the owner, or null. A state written by v1 has no needsOwner: its

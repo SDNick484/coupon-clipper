@@ -47,12 +47,19 @@ export function fakeClock(startIso = '2026-12-02T18:00:00.000Z') {
 
 // A server double. Every call is recorded in `calls`. Set `down` to make every call fail like a
 // dead server, `leaseHeldBy` to refuse the lease, `known` to the receipt IDs it already has, or `pricesObserved` to the count the offers
-// route reports.
-export function fakeServer({ known = [], down = false, leaseHeldBy = null, pricesObserved = 0 } = {}) {
+// route reports. `plan(body)` answers the save plan route (default: nothing to do).
+export function fakeServer({
+  known = [],
+  down = false,
+  leaseHeldBy = null,
+  pricesObserved = 0,
+  plan = () => ({ save: [], unsave: [], keep: [] }),
+} = {}) {
   const server = {
     known: new Set(known),
     down,
     leaseHeldBy,
+    plan,
     pricesObserved, // what postOffers says it recorded as price observations
     calls: [],
     receiptsPosted: [],
@@ -97,6 +104,7 @@ export function fakeServer({ known = [], down = false, leaseHeldBy = null, price
     releaseLease: (vendor, machine) =>
       call('releaseLease', [vendor, machine], () => ({ released: true })),
     postRun: (record) => call('postRun', [record], () => ({ run_id: 1, duplicate: false })),
+    savePlan: (vendor, body) => call('savePlan', [vendor, body], () => server.plan(body)),
     named: (name) => server.calls.filter((c) => c.name === name),
   });
 }

@@ -1,0 +1,84 @@
+{
+  "data": {
+    "recommended_deals": {
+      "deals": [
+        {
+          "circle_offer": {
+            "id": "800000005",
+            "added": false,
+            "auto_applied": false,
+            "offer_status": "expired",
+            "value": "$4 off",
+            "offer_description": "Save $4.00 ONE Example Brand soap",
+            "title": "$4 off",
+            "subtitle": "Example subtitle",
+            "expiration_date": "2026-12-09",
+            "expiration_time": 1796889599,
+            "redemption_limit": 1,
+            "eligible_items_url": "https://www.target.com/pl/800000005",
+            "in_store": true,
+            "online": true,
+            "personalized": false,
+            "tactic": "Segmented",
+            "membership_offer_type": "base",
+            "message": {
+              "short_description": "Coupon: $4 off"
+            }
+          }
+        },
+        {
+          "circle_offer": {
+            "id": "800000006",
+            "added": false,
+            "auto_applied": false,
+            "offer_status": "active",
+            "value": "20% off",
+            "offer_description": "20% off Example Brand toys",
+            "title": "20% off",
+            "subtitle": "Example subtitle",
+            "expiration_date": "2026-12-09",
+            "expiration_time": 1796889599,
+            "redemption_limit": 1,
+            "eligible_items_url": "https://www.target.com/pl/800000006",
+            "in_store": true,
+            "online": true,
+            "personalized": false,
+            "tactic": "Segmented",
+            "membership_offer_type": "base",
+            "message": {
+              "short_description": "Deal: 20% off"
+            }
+          }
+        },
+        {
+          "circle_offer": {
+            "id": "800000007",
+            "added": false,
+            "auto_applied": false,
+            "offer_status": "active",
+            "value": "30% off",
+            "offer_description": "30% off ONE Example Brand lamp &amp; shade",
+            "title": "30% off",
+            "subtitle": "Example subtitle",
+            "expiration_date": "2026-12-09",
+            "expiration_time": 1796889599,
+            "redemption_limit": 2,
+            "eligible_items_url": "https://www.target.com/pl/800000007",
+            "in_store": true,
+            "online": true,
+            "personalized": false,
+            "tactic": "Segmented",
+            "membership_offer_type": "base",
+            "message": {
+              "short_description": "Coupon: 30% off"
+            },
+            "is_storewide": false
+          }
+        }
+      ],
+      "pagination": {
+        "estimated_total_rec_count": 7
+      }
+    }
+  }
+}

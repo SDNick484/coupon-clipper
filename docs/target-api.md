@@ -82,6 +82,68 @@ headers: Authorization: <loyaltyClientKey>, x-api-key: <loyaltyApiKey>
 - DELETE is named in the page config but was not called. Confirm it on first build before the
   swap logic relies on it.
 
+### Saving and unsaving: what the extension assumes
+
+Neither request was seen in the capture. The extension (`extension/vendors/target.js`) sends:
+
+| | Save (`clip`) | Unsave (`unclip`) |
+|---|---|---|
+| Method | `POST` | `DELETE` |
+| Path | `apiPlatform.apis.loyaltyGuestOfferLists.endpointPaths.postOfferV1` + `/<offerId>` | `...endpointPaths.deleteOfferV1` + `/<offerId>` |
+| Fallback path | `loyalty_guest_offerlists/v1/external/<offerId>` | the same |
+| Query | `location_id=<store>` | `location_id=<store>` |
+| Body | none | none |
+| Headers | `Authorization: <loyaltyClientKey>`, `x-api-key: <loyaltyApiKey>` | the same |
+| Success | any 2xx; the body is not read | any 2xx; the body is not read |
+
+Where each part comes from:
+
+- **Save.** The path names come from the page config (captured). The method, the
+  `location_id` query, the empty body, and the two headers follow CouponSweep's
+  `content/target.js` (MIT, see `NOTICE`), which saves this way and was confirmed live there.
+  The capture confirmed only the effect (an offer showed `added: true` and the slot count went
+  up), not the request.
+- **Unsave.** Only the path name `deleteOfferV1` is known, from the page config. `DELETE` is
+  inferred from that name. The `location_id` query, the empty body, and the headers are
+  assumed to match the save. CouponSweep never unsaves, so nothing confirms this shape.
+- **Errors.** A 2xx is success. 435 or a `px-captcha` page is a challenge: the run stops at
+  once, with no retry. Any other status is a failed save or unsave, recorded as a clip event
+  with its HTTP status; 5 failures in a row end saving for that run. Whether an
+  already-saved or already-removed offer answers 2xx or an error is not known.
+
+The owner confirms both on the live account before the saving PR merges (v2 design section 8,
+step 6).
+
+### How the extension saves (`extension/lib/steps.js`, v2 design 5.3)
+
+1. **List.** The offer grid above, every page (1.2 to 2.2 s apart, at most 40 pages, stopping at
+   the last page or a page with nothing new), needs the `visitorId` cookie and the redsky key,
+   both added to the URL inside the page. Only `offer_status: "active"` offers are kept. Each
+   becomes the `POST /api/v1/offers` shape: `program` is `circle_coupon` ("Coupon:" in
+   `message.short_description`, else `title`) or `circle_bonus` ("Bonus:"), and anything else
+   is `circle_other`, which is never saved. `value_text` is `value`, `name` is `title`,
+   `description` is `offer_description`, `min_purchase_cents` comes from "spend $50" in the
+   description (or value, title, or subtitle), `status` is `clipped` when `added`, and
+   `is_storewide`, `auto_applied`, and `redemption_limit` are copied when present. `ends_at` is
+   the last second of `expiration_date` in the browser's time zone (`expiration_time` only when
+   there is no date), since Target shows that date as the last day.
+2. **Push** the whole list as one snapshot.
+3. **Capacity.** A fresh saved-offers GET: `total_earned_slots` is the cap (never a fixed 75),
+   `total_filled_slots` the slots in use, and `offers[].offer_id` the IDs saved now, by anyone.
+4. **Plan.** `POST /api/v1/save-plan` with `{vendor, slots, reserve, saved}`. The reserve is the
+   owner's "Reserve slots" option (default 5) or 10% of the cap, whichever is larger.
+5. **Unsave, then save.** Unsave only IDs in the plan's `unsave` that are saved now and that the
+   plan does not also name in `save` or `keep`. Save only IDs in `save` that the grid lists as
+   unsaved, current, `circle_coupon` or `circle_bonus`, and not `auto_applied`. Saves stop when
+   `slots - reserve - filled` plus the slots unsaves freed are used, and never pass the cap.
+   0.9 to 1.8 s before each call. Every save and unsave is a clip event (`action` `clip` or
+   `unclip`).
+6. **No server, no saves.** If the server is unreachable, the snapshot was not taken, or the
+   plan is refused or malformed, nothing is saved or unsaved at Target that run.
+
+The run record carries `capacity_slots` and `capacity_filled` (after the run's saves and
+unsaves), and the popup's Target row shows them.
+
 ## Purchase history
 
 ```

@@ -20,6 +20,7 @@ import { memoryArea } from './helpers.js';
 
 const root = new URL('..', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
+const read_ = read;
 
 const mart = Object.freeze({
   id: 'examplemart',
@@ -243,4 +244,35 @@ test('the session tab opens on the adapter\'s own origin and session page', asyn
     ['create', { url: 'https://shop.example.com/coupons', active: false }],
     ['remove', 5],
   ]);
+});
+
+test("a store's own settings fields: shown, read, validated, and defaulted from its registry entry", async () => {
+  const { target } = await import('../vendors/target.js');
+  assert.deepEqual(vendorSettings(DEFAULT_SETTINGS, target), { enabled: false, accountLabel: '', reserveSlots: 5 });
+  assert.equal(vendorSettings({ vendors: { target: { reserveSlots: 12 } } }, target).reserveSlots, 12);
+  assert.equal(vendorSettings({ vendors: { target: { reserveSlots: 5000 } } }, target).reserveSlots, 5, 'out of range: the default');
+
+  const fields = vendorFields([safeway, target], DEFAULT_SETTINGS);
+  assert.deepEqual(fields[0].extras, [], 'Safeway has none');
+  assert.deepEqual(fields[1].extras.map((x) => [x.id, x.label, x.value, x.min, x.max]), [['vendor-target-reserveSlots', 'Reserve slots', 5, 0, 1000]]);
+  assert.match(fields[1].extras[0].hint, /10%/);
+  const dom = {
+    'vendor-target-enabled': { checked: true },
+    'vendor-target-label': { value: 'Circle account' },
+    'vendor-target-reserveSlots': { value: '9' },
+  };
+  const read = readVendorFields([target], (id) => dom[id]);
+  assert.deepEqual(read, { target: { enabled: true, accountLabel: 'Circle account', reserveSlots: '9' } });
+  assert.deepEqual(validateSettings({ vendors: read }).settings.vendors.target, { enabled: true, accountLabel: 'Circle account', reserveSlots: 9 });
+  assert.equal(validateSettings({ vendors: { target: { enabled: true, reserveSlots: '' } } }).settings.vendors.target.reserveSlots, 5);
+  for (const bad of ['-1', '2.5', 'ten', '1001']) {
+    const result = validateSettings({ vendors: { target: { enabled: true, reserveSlots: bad } } });
+    assert.equal(result.ok, false, bad);
+    assert.deepEqual(vendorErrorTargets(result.errors), [{ id: 'vendor-target-error', message: 'Reserve slots: use a whole number from 0 to 1000' }]);
+  }
+  // The views name no store: the field comes from the registry entry.
+  for (const file of ['options/options-view.js', 'options/options.js', 'popup/popup-view.js', 'popup/popup.js']) {
+    const code = read_(file).replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /'target'|\bTarget\b|[Rr]eserve/, file);
+  }
 });

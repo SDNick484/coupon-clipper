@@ -63,6 +63,10 @@ function createContext(deps, startedAt, descriptor) {
     fingerprintReason: null,
     adapter: null,
     session: null,
+    // The store's own settings (Target's reserve slots), with its defaults.
+    vendorOptions: descriptor ? vendorSettings(settings, descriptor) : {},
+    offersPushed: false,
+    capacity: null, // { slots, filled } for a store with a saved-offer cap (Target)
     counts: { receipts_new: 0, offers_seen: 0, offers_clipped: 0, clip_failures: 0, prices_observed: 0 },
     errors: [],
     failed: false,
@@ -125,6 +129,7 @@ function createContext(deps, startedAt, descriptor) {
             : s.server,
           live: {
             counts: { ...ctx.counts },
+            ...(ctx.capacity ? { capacity: { ...ctx.capacity } } : {}),
             errors: ctx.errors.slice(-5).map((e) => ({ step: e.step, message: e.message })),
             lastStep: ctx.lastStep,
           },
@@ -236,6 +241,11 @@ function buildRecord(ctx, deps, endedAt) {
   };
   // The owner's own label for this store's account, only when one is set (v2 design 5.2).
   if (deps.accountLabel) record.account_label = deps.accountLabel;
+  // Target's saved-offer slots, when this run read them (v2 design 5.6).
+  if (ctx.capacity) {
+    record.capacity_slots = ctx.capacity.slots;
+    record.capacity_filled = ctx.capacity.filled;
+  }
   return record;
 }
 
@@ -355,6 +365,7 @@ async function leaseAndRun(ctx, deps, useAdapter) {
       stopped: ctx.stopped,
       machine: ctx.machine,
       counts: { ...ctx.counts },
+      ...(ctx.capacity ? { capacity: { ...ctx.capacity } } : {}),
       errors: record.errors.slice(-5).map((e) => ({ step: e.step, message: e.message })),
     },
     lastOutcome: { at: endedAtIso, outcome: record.status, detail: null },

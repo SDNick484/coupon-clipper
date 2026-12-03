@@ -28,7 +28,8 @@ function say(text, isError) {
   $('status').className = isError ? 'warn' : 'ok';
 }
 
-// One fieldset per store: its switch, the one-machine note, and its account label.
+// One fieldset per store: its switch, the one-machine note, its account label, and its own
+// settings fields.
 function renderVendors(settings) {
   const fieldsets = vendorFields(VENDORS, settings).map((field) =>
     el('fieldset', {}, [
@@ -41,6 +42,11 @@ function renderVendors(settings) {
       el('label', { htmlFor: field.ids.label, textContent: 'Account label (optional)' }),
       el('input', { id: field.ids.label, type: 'text', value: field.accountLabel, autocomplete: 'off' }),
       el('div', { className: 'hint', textContent: LABEL_HINT }),
+      ...field.extras.flatMap((extra) => [
+        el('label', { htmlFor: extra.id, textContent: extra.label }),
+        el('input', { id: extra.id, type: 'number', min: String(extra.min), max: String(extra.max), step: '1', value: String(extra.value) }),
+        el('div', { className: 'hint', textContent: extra.hint }),
+      ]),
       el('div', { className: 'field-error', id: field.ids.error }),
     ]),
   );
@@ -71,7 +77,7 @@ $('form').addEventListener('submit', async (event) => {
     accessClientSecret: typedSecret || previous.accessClientSecret,
     enabled: $('enabled').checked,
     vendors: { ...previous.vendors, ...readVendorFields(VENDORS, $) },
-  });
+  }, VENDORS);
   for (const field of FIELDS) $(`${field}-error`).textContent = '';
   for (const field of vendorFields(VENDORS, previous)) $(field.ids.error).textContent = '';
   if (!result.ok) {

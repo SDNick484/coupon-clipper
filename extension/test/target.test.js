@@ -15,6 +15,7 @@ import {
   TARGET_PACING,
   TargetChallengeError,
   TargetHttpError,
+  TargetSetupError,
   createTargetAdapter,
   isChallenge,
   pageFetchJson,
@@ -27,6 +28,12 @@ const KEYS = {
   order: 'test-order-key-0001',
   loyalty: 'test-loyalty-key-0001',
   client: 'test-client-key-0001',
+  redsky: 'test-redsky-key-0001',
+};
+const OFFER_PATHS = {
+  getSavedOffersV1: 'loyalty_guest_offerlists/v1/external',
+  postOfferV1: 'loyalty_guest_offerlists/v1/external',
+  deleteOfferV1: 'loyalty_guest_offerlists/v1/external',
 };
 const WINDOW = {
   __CONFIG__: {
@@ -34,8 +41,9 @@ const WINDOW = {
       apiPlatform: {
         apiKey: KEYS.order,
         circleOfferLoyaltyKeys: { loyaltyApiKey: KEYS.loyalty, loyaltyClientKey: KEYS.client },
-        apis: { loyaltyGuestOfferLists: { endpointPaths: { getSavedOffersV1: 'loyalty_guest_offerlists/v1/external' } } },
+        apis: { loyaltyGuestOfferLists: { endpointPaths: OFFER_PATHS } },
       },
+      redskyAggregations: { apiKey: KEYS.redsky },
     },
   },
 };
@@ -72,12 +80,16 @@ function fakePage({ respond, win = WINDOW, cookie = COOKIE }) {
 const json = (body) => ({ status: 200, body });
 const SAVED = [{ offers: [], user_meta_data: { total_earned_slots: 75, total_filled_slots: 1 } }];
 
-// Routes for a normal account: the fixtures, one page each.
-function normalRoutes(extra = () => undefined, { cleanOnline = true } = {}) {
-  return (url) => {
-    const early = extra(url);
+// Routes for a normal account: the fixtures, one page each. Saves and unsaves answer 200.
+function normalRoutes(extra = () => undefined, { cleanOnline = true, saved = SAVED } = {}) {
+  return (url, init = {}) => {
+    const early = extra(url, init);
     if (early) return early;
-    if (url.includes('loyalty_guest_offerlists')) return json(SAVED);
+    if (url.includes('loyalty_guest_offerlists') && (init.method === 'POST' || init.method === 'DELETE')) return json({});
+    if (url.includes('loyalty_guest_offerlists')) return json(saved);
+    if (url.includes('get_circle_noncircle_recommended_promotions_v1')) {
+      return json(fixture(url.includes('page_token=') ? 'target-offer-grid-page2.json' : 'target-offer-grid-page1.json'));
+    }
     if (url.includes('order_history') && url.includes('STORE')) return json(fixture('target-order-history-store.json'));
     if (url.includes('order_history') && url.includes('ONLINE')) {
       const online = fixture('target-order-history-online.json');
@@ -117,7 +129,9 @@ test("Target's entry: the fingerprint is on, it starts disabled, and the cap is 
   assert.deepEqual(TARGET_PACING.listPauseMs, [1200, 2200]);
   assert.deepEqual(TARGET_PACING.detailPauseMs, [900, 1800]);
   assert.equal(TARGET_PACING.consecutiveFailureStop, 5);
-  assert.deepEqual([...target.clipAllowlist], []);
+  assert.deepEqual([...target.clipAllowlist], ['circle_coupon', 'circle_bonus']);
+  assert.equal(target.hasCapacity, true);
+  assert.deepEqual(target.settingsFields.map((f) => [f.key, f.default, f.min]), [['reserveSlots', 5, 0]]);
 });
 
 test('challenge detection: HTTP 435, a px-captcha body, or HTML where JSON was expected', () => {
@@ -397,10 +411,124 @@ test('a challenge on the online list is not swallowed as a warning', async () =>
   await assert.rejects(adapterOn(page).listReceipts(), (err) => err.challenge === true);
 });
 
-test('offers are #43: listOffers and clip say so, and the keys are not touched', async () => {
-  const adapter = adapterOn(fakePage({ respond: normalRoutes() }));
-  await assert.rejects(adapter.listOffers(), (err) => err.notImplemented === true);
-  await assert.rejects(adapter.clip({ offer_id: '1', program: 'circle_coupon' }), (err) => err.notImplemented === true);
+// ---- Offers, capacity, save, and unsave ----------------------------------------------
+
+const gridCalls = (page) => page.fetches.filter((f) => f.url.includes('get_circle_noncircle_recommended_promotions_v1'));
+const offerCalls = (page) =>
+  page.fetches.filter((f) => f.url.includes('loyalty_guest_offerlists') && ['POST', 'DELETE'].includes(f.init.method));
+
+test('listOffers pages the grid with a pause, and the key and visitor ID are added in the page only', async () => {
+  const sleeps = [];
+  const page = fakePage({ respond: normalRoutes() });
+  const adapter = adapterOn(page, { sleeps });
+  await adapter.checkSession();
+  const offers = await adapter.listOffers();
+  assert.deepEqual(offers.map((o) => [o.offer_id, o.program, o.status]), [
+    ['800000001', 'circle_coupon', 'unclipped'],
+    ['800000002', 'circle_bonus', 'unclipped'],
+    ['800000003', 'circle_coupon', 'clipped'],
+    ['800000004', 'circle_coupon', 'unclipped'],
+    ['800000006', 'circle_other', 'unclipped'],
+    ['800000007', 'circle_coupon', 'unclipped'],
+  ]);
+  const calls = gridCalls(page);
+  assert.equal(calls.length, 2);
+  const first = new URL(calls[0].url);
+  assert.equal(first.origin, 'https://redsky.target.com');
+  for (const [key, value] of [
+    ['placement_id', 'deals_offer_grid_tap'], ['pricing_store_id', '9999'], ['purchasable_store_ids', '9999'],
+    ['page', '/deals/all'], ['channel', 'WEB'], ['key', KEYS.redsky], ['visitor_id', 'SYNTHETICVISITOR'],
+  ]) {
+    assert.equal(first.searchParams.get(key), value, key);
+  }
+  assert.equal(new URL(calls[1].url).searchParams.get('page_token'), 'synthetic-token-2');
+  assert.ok(sleeps.includes(1700), 'a 1.2 to 2.2 s pause between grid pages');
+  const args = JSON.stringify(page.execs.map((e) => e.args));
+  assert.ok(!args.includes(KEYS.redsky) && !args.includes('SYNTHETICVISITOR'), 'neither is passed into the page call');
+});
+
+test('listOffers stops on a page with nothing new, and leaves out an entry it cannot read', async () => {
+  const loop = fixture('target-offer-grid-page1.json');
+  loop.data.recommended_deals.deals.push({ circle_offer: { offer_status: 'active' } });
+  const page = fakePage({ respond: normalRoutes((url) => (url.includes('recommended_promotions') ? json(loop) : undefined)) });
+  const adapter = adapterOn(page);
+  const offers = await adapter.listOffers();
+  assert.equal(gridCalls(page).length, 2, 'the second page repeats the first, so paging stops');
+  assert.equal(offers.length, 4);
+  assert.deepEqual(adapter.takeWarnings(), ['offer 5 on page 1: offer has no usable id', 'offer 5 on page 2: offer has no usable id']);
+});
+
+test('listOffers needs a picked store, a site key, and a visitor ID, and calls nothing without them', async () => {
+  const noStore = fakePage({ respond: normalRoutes(), cookie: 'visitorId=SYNTHETICVISITOR' });
+  await assert.rejects(adapterOn(noStore).listOffers(), TargetSetupError);
+  assert.equal(noStore.fetches.length, 0);
+  const noKey = fakePage({ respond: normalRoutes(), win: { __CONFIG__: { services: {} } } });
+  await assert.rejects(adapterOn(noKey).listOffers(), TargetSetupError);
+  assert.equal(noKey.fetches.length, 0);
+  const noVisitor = fakePage({ respond: normalRoutes(), cookie: 'fiatsCookie=DSI_9999' });
+  await assert.rejects(adapterOn(noVisitor).listOffers(), /no visitor ID/);
+  assert.equal(noVisitor.fetches.length, 0);
+});
+
+test('capacity() reads the cap and the saved IDs from the saved-offers GET, never a fixed 75', async () => {
+  const page = fakePage({ respond: normalRoutes(undefined, { saved: fixture('target-saved-offers.json') }) });
+  const capacity = await adapterOn(page).capacity();
+  assert.deepEqual(capacity, { slots: 75, filled: 2, saved: ['800000003', '800000090'] });
+  const forty = fakePage({ respond: normalRoutes(undefined, { saved: [{ offers: [], user_meta_data: { total_earned_slots: 40, total_filled_slots: 0 } }] }) });
+  assert.equal((await adapterOn(forty).capacity()).slots, 40);
+  const call = page.fetches[0];
+  assert.equal(call.init.method, 'GET');
+  assert.equal(call.init.headers['x-api-key'], KEYS.loyalty);
+});
+
+test('save is a POST and unsave a DELETE to the page config paths, per offer, with the store and the loyalty keys', async () => {
+  const win = structuredClone(WINDOW);
+  win.__CONFIG__.services.apiPlatform.apis.loyaltyGuestOfferLists.endpointPaths = {
+    ...OFFER_PATHS,
+    postOfferV1: '/loyalty_guest_offerlists/v9/save/',
+    deleteOfferV1: 'loyalty_guest_offerlists/v9/remove',
+  };
+  const page = fakePage({ respond: normalRoutes(), win });
+  const adapter = adapterOn(page);
+  assert.deepEqual(await adapter.clip({ offer_id: '800000001', program: 'circle_coupon' }), { ok: true });
+  assert.deepEqual(await adapter.unclip({ offer_id: '800000090' }), { ok: true });
+  const [save, unsave] = offerCalls(page);
+  assert.equal(save.url, 'https://api.target.com/loyalty_guest_offerlists/v9/save/800000001?location_id=9999');
+  assert.equal(save.init.method, 'POST');
+  assert.equal(save.init.body, undefined, 'no body (CouponSweep sends none)');
+  assert.deepEqual(save.init.headers, { Accept: 'application/json', 'x-api-key': KEYS.loyalty, Authorization: KEYS.client });
+  assert.equal(unsave.url, 'https://api.target.com/loyalty_guest_offerlists/v9/remove/800000090?location_id=9999');
+  assert.equal(unsave.init.method, 'DELETE');
+
+  // With the config's own paths (the capture's), the same captured path.
+  const fallback = fakePage({ respond: normalRoutes() });
+  await adapterOn(fallback).unclip({ offer_id: '800000090' });
+  assert.equal(offerCalls(fallback)[0].url, 'https://api.target.com/loyalty_guest_offerlists/v1/external/800000090?location_id=9999');
+});
+
+test('save and unsave refuse an ID that is not a plain offer ID, and call nothing', async () => {
+  const page = fakePage({ respond: normalRoutes() });
+  const adapter = adapterOn(page);
+  for (const id of ['../x', '1?a=b', '', 'a b', undefined]) {
+    await assert.rejects(adapter.unclip({ offer_id: id }));
+    await assert.rejects(adapter.clip({ offer_id: id }));
+  }
+  assert.equal(page.fetches.length, 0);
+});
+
+test('a challenge on a save is a challenge error, and the adapter makes no further call', async () => {
+  for (const reply of [{ status: 435, body: '' }, { status: 200, body: '<html><div id="px-captcha"></div></html>', type: 'text/html' }]) {
+    const page = fakePage({ respond: normalRoutes((url, init) => (init.method === 'POST' ? reply : undefined)) });
+    const adapter = adapterOn(page);
+    await assert.rejects(adapter.clip({ offer_id: '800000001' }), (err) => err instanceof TargetChallengeError && err.challenge === true);
+    const count = page.fetches.length;
+    await assert.rejects(adapter.unclip({ offer_id: '800000090' }), TargetChallengeError);
+    await assert.rejects(adapter.listOffers(), TargetChallengeError);
+    assert.equal(page.fetches.length, count);
+  }
+  // A plain failure is an HTTP error with its status, and no body.
+  const failing = fakePage({ respond: normalRoutes((url, init) => (init.method === 'POST' ? { status: 400, body: '{"detail":"Alex Sample"}' } : undefined)) });
+  await assert.rejects(adapterOn(failing).clip({ offer_id: '800000001' }), (err) => err instanceof TargetHttpError && err.status === 400 && !/Alex/.test(err.message));
 });
 
 // ---- A Target run through the core ---------------------------------------------------
@@ -436,21 +564,79 @@ function runnerFor({ respond, known = [], server = fakeServer({ known }), area =
   return { run, page, server, clock, area, state: () => states.target };
 }
 
-test('a first run imports the history: receipts reach the server, offers are left for #43, the run is ok', async () => {
+test('a first run imports the history, pushes the offers, and asks for a plan; an empty plan saves nothing', async () => {
   const r = runnerFor({ respond: normalRoutes() });
   const results = await r.run();
   assert.deepEqual(results.map((x) => [x.vendor, x.outcome, x.status, x.stopped]), [['target', 'ran', 'ok', null]]);
   assert.deepEqual(r.server.receiptsPosted.map((x) => x.receipt_id), [
     '9999-0001-0001-9003', 'online-990000000001', '9999-0001-0001-9002', '9999-0001-0001-9001',
   ]);
-  assert.equal(r.server.named('postOffers').length, 0);
+  assert.equal(r.server.named('postOffers').length, 1);
+  assert.equal(r.server.offersPosted[0].length, 6);
+  assert.deepEqual(r.server.named('savePlan')[0].args, ['target', { slots: 75, reserve: 8, saved: [] }]);
   assert.equal(r.server.named('postClipEvents').length, 0);
+  assert.equal(offerCalls(r.page).length, 0);
   const record = r.server.named('postRun')[0].args[0];
   assert.equal(record.vendor, 'target');
   assert.equal(record.receipts_new, 4);
   assert.equal(record.account_label, 'Circle account');
-  assert.equal(record.offers_seen, 0);
+  assert.equal(record.offers_seen, 6);
+  assert.equal(record.capacity_slots, 75);
+  assert.equal(record.capacity_filled, 1);
   assert.deepEqual(record.errors, []);
+});
+
+test('a Target run applies the plan: unsave then save, only the plan\'s unsaves, events with their action', async () => {
+  const saved = fixture('target-saved-offers.json');
+  const plan = () => ({ save: ['800000002', '800000004', '800000006', '800000001'], unsave: ['800000003', '800000090', '800000999'], keep: ['800000090'] });
+  const server = fakeServer({ plan });
+  const r = runnerFor({ respond: normalRoutes(undefined, { saved }), server });
+  const results = await r.run();
+  assert.deepEqual(results.map((x) => x.status), ['ok']);
+  // 800000090 is also kept and 800000999 is not saved: only 800000003 is unsaved. 800000004 is
+  // auto_applied and 800000006 is not a coupon or bonus: neither is saved.
+  assert.deepEqual(offerCalls(r.page).map((f) => [f.init.method, f.url.split('/').at(-1)]), [
+    ['DELETE', '800000003?location_id=9999'],
+    ['POST', '800000002?location_id=9999'],
+    ['POST', '800000001?location_id=9999'],
+  ]);
+  assert.deepEqual(r.server.eventsPosted.map((e) => [e.offer_id, e.action, e.result]), [
+    ['800000003', 'unclip', 'ok'], ['800000002', 'clip', 'ok'], ['800000001', 'clip', 'ok'],
+  ]);
+  const record = r.server.named('postRun')[0].args[0];
+  assert.equal(record.offers_clipped, 2);
+  assert.equal(record.capacity_filled, 3);
+  assert.deepEqual((await r.state().read()).lastRun.capacity, { slots: 75, filled: 3 });
+  // Nothing from the saved-offers response but IDs and counts reaches the server or storage.
+  const out = JSON.stringify(r.server.calls) + JSON.stringify(r.area.data);
+  for (const value of SENSITIVE) assert.ok(!out.includes(value), value);
+});
+
+test('a challenge on a Target save stops the run: no further call into Target, and the owner is told', async () => {
+  const server = fakeServer({ plan: () => ({ save: ['800000001', '800000002', '800000007'], unsave: [], keep: [] }) });
+  let posts = 0;
+  const respond = normalRoutes((url, init) => {
+    if (init.method !== 'POST') return undefined;
+    posts += 1;
+    return posts === 2 ? { status: 435, body: '' } : undefined;
+  });
+  const r = runnerFor({ respond, server });
+  const results = await r.run();
+  assert.deepEqual(results.map((x) => x.stopped), ['challenge']);
+  assert.equal(offerCalls(r.page).length, 2);
+  assert.equal(r.page.fetches.at(-1), offerCalls(r.page)[1], 'the failed save was the last call into Target');
+  assert.equal((await r.state().read()).needsOwner, 'challenge');
+  assert.deepEqual(r.server.eventsPosted.map((e) => [e.offer_id, e.result, e.http_status]), [
+    ['800000001', 'ok', undefined], ['800000002', 'error', 435],
+  ]);
+});
+
+test('the server unreachable: Target saves and unsaves nothing that run', async () => {
+  const server = fakeServer({ down: true, plan: () => ({ save: ['800000001'], unsave: ['800000003'], keep: [] }) });
+  const r = runnerFor({ respond: normalRoutes(undefined, { saved: fixture('target-saved-offers.json') }), server });
+  await r.run();
+  assert.equal(offerCalls(r.page).length, 0);
+  assert.equal(r.server.named('savePlan').length, 0);
 });
 
 test('an order the server already has is not fetched again', async () => {
