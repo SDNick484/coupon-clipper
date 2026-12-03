@@ -74,7 +74,7 @@ same objects in `abJ4uCoupons.objCoupons`. Fields seen:
 | `offerPrice` | Free text: `$1.00 OFF`, `50% off`, `$7.89  Each`, `Buy 1, get 1 FREE`, `Earn 10X Points*`, `$6.00 REBATE via Venmo or PayPal`. |
 | `regularPrice` | Present on some price-type offers, for example `9.99`. |
 | `category`, `hierarchies.categories` | For example `Beverages`, `Deli`, `Special Offers`. |
-| `startDate`, `endDate`, `offerTs` | Epoch milliseconds, as strings. |
+| `startDate`, `endDate`, `offerTs` | Epoch milliseconds, as strings. `endDate` is a date, not a cutoff instant: it is carried as 19:00 UTC (11:00 AM Pacific) on the date the site shows as "Expires", for example `2026-12-02T19:00:00Z` for "Expires 12/2/2026" (captured 2026-12-02). The offer can still be clipped until the end of that day, so the extension turns it into 23:59:59.999 of that date in the browser's local time zone (see `endOfLocalDayIso`). |
 | `limits`, `usageType` | `O` one-time or `U` unlimited use. |
 | `purchaseInd` | `L` or `B`. Meaning not confirmed. |
 | `continuity` | `{progressValue, targetValue, units}` on spend-over-time offers. |

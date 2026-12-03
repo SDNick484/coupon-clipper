@@ -347,6 +347,27 @@ export function epochToIso(value) {
   return new Date(Math.trunc(ms)).toISOString();
 }
 
+// An offer's `endDate` to the end of the calendar day it names, as an ISO string in UTC, or null.
+//
+// Safeway's `endDate` is not a cutoff instant. It is a date carried as epoch milliseconds for
+// 19:00 UTC on that date (11:00 AM Pacific): offers the site shows as "Expires 12/2/2026" arrive as
+// 2026-12-02T19:00:00Z (captured 2026-12-02), and the site still lets them be clipped all that day.
+// Using the raw instant would call every offer "ended" from late morning on its last day, so the
+// date is taken and `ends_at` is 23:59:59.999 of it in the browser's local time zone.
+//
+// The date is read as the UTC date of the value, not the Pacific one. On the captured data they
+// are the same, because 19:00 UTC is mid-day in both. The UTC date is the one the carrier value
+// was built around (a date at a fixed UTC hour), and it needs no time zone database. A value that
+// strayed across midnight would name the next day by this rule: 23:59:59.999Z is still that
+// UTC date, and 00:00:00.000Z is the next one.
+export function endOfLocalDayIso(value) {
+  const iso = epochToIso(value);
+  if (iso === null) return null;
+  const day = new Date(iso);
+  const end = new Date(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 23, 59, 59, 999);
+  return end.toISOString();
+}
+
 function parseAmount(value) {
   const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
   return typeof number === 'number' && Number.isFinite(number) && number >= 0 && number <= 1e9
@@ -408,7 +429,7 @@ export function normalizeOffer(raw, key) {
   if (continuity !== null) offer.continuity = continuity;
   const starts = epochToIso(pick(raw, 'startDate'));
   if (starts !== null) offer.starts_at = starts;
-  const ends = epochToIso(pick(raw, 'endDate'));
+  const ends = endOfLocalDayIso(pick(raw, 'endDate'));
   if (ends !== null) offer.ends_at = ends;
   return offer;
 }
