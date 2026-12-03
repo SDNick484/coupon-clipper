@@ -12,7 +12,8 @@
   body { margin: 0 auto; max-width: 960px; padding: 16px; background: var(--bg); color: var(--fg);
          font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   h1 { font-size: 1.4rem; margin: 0 0 4px; }
-  h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+  h2 { font-size: 1.25rem; margin: 32px 0 4px; padding-top: 12px; border-top: 2px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 24px 0 8px; }
   .muted { color: var(--muted); }
   .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
   .warn p { margin: 4px 0; }
@@ -27,8 +28,13 @@
 </head>
 <body>
 <h1>Coupon Clipper</h1>
-<p class="muted">Vendor {{ s.vendor }}. Generated {{ s.generated_at }}.
-  {% if s.as_of %}Data as of {{ s.as_of }}.{% endif %}</p>
+<p class="muted">Generated {{ generated_at }}. One section per store.</p>
+
+{% for section in sections %}{% set s = section.s %}{% set deals = section.deals %}{% set runs = section.runs %}
+<section aria-labelledby="store-{{ s.vendor }}">
+<h2 id="store-{{ s.vendor }}">{{ s.name }}</h2>
+<p class="muted">{% if s.account_label %}Account: {{ s.account_label }}. {% endif %}
+  {% if s.as_of %}Data as of {{ s.as_of }}.{% else %}No good run yet.{% endif %}</p>
 
 {% if s.freshness.warnings %}
 <div class="warn" role="alert">
@@ -40,9 +46,11 @@
 
 <p>Clipped this week: {{ s.counts.clipped_this_week }}.
   Clipped and available: {{ s.counts.clipped_total }}.
-  Offers available: {{ s.counts.offers_available }}.</p>
+  Offers available: {{ s.counts.offers_available }}.
+  Not clipped by rule: {{ s.counts.not_clip_eligible }}.
+  {% if "slots" in s %}Saved-offer slots: {% if s.slots %}{{ s.slots.filled }} of {{ s.slots.total }}{% else %}not reported yet{% endif %}.{% endif %}</p>
 
-<h2>Top deals</h2>
+<h3>Top deals</h3>
 {% if deals %}
 <div class="table-wrap"><table>
   <thead><tr><th>Item</th><th>Deal</th><th class="num">Now</th><th class="num">Usual</th><th class="num">Bought</th><th>Expires</th><th class="num">Score</th></tr></thead>
@@ -65,7 +73,7 @@
 <p class="muted">No current deals match the purchase history.</p>
 {% endif %}
 
-<h2>Basket offers</h2>
+<h3>Basket offers</h3>
 {% if s.basket_offers %}
 <div class="table-wrap"><table>
   <thead><tr><th>Offer</th><th class="num">Value</th><th class="num">Spend</th><th>Expires</th></tr></thead>
@@ -84,7 +92,7 @@
 <p class="muted">No in-store basket offers right now.</p>
 {% endif %}
 
-<h2>Recent runs</h2>
+<h3>Recent runs</h3>
 {% if runs %}
 <div class="table-wrap"><table>
   <thead><tr><th>Started</th><th>Machine</th><th>Status</th><th class="num">Receipts</th><th class="num">Offers</th><th class="num">Clipped</th><th class="num">Failures</th></tr></thead>
@@ -101,5 +109,7 @@
 {% else %}
 <p class="muted">No runs reported yet.</p>
 {% endif %}
+</section>
+{% endfor %}
 </body>
 </html>

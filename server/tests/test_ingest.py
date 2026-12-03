@@ -148,6 +148,7 @@ def count(db, table):
 
 ROUTES = [
     ("GET", "/api/v1/known-receipts?vendor=safeway", None),
+    ("GET", "/api/v1/fingerprint-salt?vendor=safeway", None),
     ("POST", "/api/v1/receipts", {"vendor": "safeway", "receipts": []}),
     ("POST", "/api/v1/offers", {"vendor": "safeway", "offers": [offer()]}),
     ("POST", "/api/v1/clip-events", {"vendor": "safeway", "machine": "laptop", "events": []}),
@@ -172,7 +173,7 @@ def test_routes_follow_the_auth_rule(api, db, method, path, body):
     bad = api.make_jwt(aud=["some-other-application"])
     assert api.open(method, path, via="tunnel", jwt=bad, **kwargs).status_code == 403
     # Nothing was written by the refused requests.
-    for table in ("receipts", "offers", "runs", "run_leases"):
+    for table in ("receipts", "offers", "runs", "run_leases", "account_fingerprints"):
         assert count(db, table) == 0
     assert api.open(method, path, **kwargs).status_code in (200, 201)
     if method == "POST" and path.endswith("/lease"):
@@ -273,7 +274,7 @@ def test_known_receipts(api):
     ("query", "field", "message"),
     [
         ("", "query.vendor", "required"),
-        ("?vendor=target", "query.vendor", "unknown vendor"),
+        ("?vendor=examplemart", "query.vendor", "unknown vendor"),
         ("?vendor=Safeway", "query.vendor", "has characters or a format that is not allowed"),
         ("?vendor=safeway&vendor=safeway", "query.vendor", "given more than once"),
         ("?vendor=safeway&limit=5", "query.limit", "unknown parameter"),
@@ -395,7 +396,19 @@ MISSING = object()
         ("store", "9999", "receipts[0].store", "unknown field"),
         ("line_items", MISSING, "receipts[0].line_items", "required"),
         ("line_items", {}, "receipts[0].line_items", "must be a list"),
-        ("line_items.0.upc", MISSING, "receipts[0].line_items[0].upc", "required"),
+        (
+            "line_items.0.upc",
+            "0000 1001",
+            "receipts[0].line_items[0].upc",
+            "has characters or a format that is not allowed",
+        ),
+        (
+            "line_items.0.tcin",
+            "x" * 65,
+            "receipts[0].line_items[0].tcin",
+            "must be at most 64 characters",
+        ),
+        ("line_items.0.dpci", 860390, "receipts[0].line_items[0].dpci", "must be a string"),
         ("line_items.0.name", "  ", "receipts[0].line_items[0].name", "must not be empty"),
         (
             "line_items.0.name",
@@ -472,7 +485,7 @@ def test_receipt_validation(api, db, path, value, field, message):
     ("body", "field", "message"),
     [
         ({"receipts": []}, "vendor", "required"),
-        ({"vendor": "target", "receipts": []}, "vendor", "unknown vendor"),
+        ({"vendor": "examplemart", "receipts": []}, "vendor", "unknown vendor"),
         ({"vendor": "safeway"}, "receipts", "required"),
         ({"vendor": "safeway", "receipts": [], "machine": "laptop"}, "machine", "unknown field"),
         (
@@ -1020,7 +1033,7 @@ def test_expired_lease_can_still_be_released_by_its_holder(api, db, clock):
             "has characters or a format that is not allowed",
         ),
         ({"vendor": "safeway", "machine": "laptop", "ttl": 3600}, "ttl", "unknown field"),
-        ({"vendor": "target", "machine": "laptop"}, "vendor", "unknown vendor"),
+        ({"vendor": "examplemart", "machine": "laptop"}, "vendor", "unknown vendor"),
     ],
 )
 def test_lease_claim_validation(api, db, body, field, message):
@@ -1162,3 +1175,362 @@ def test_run_record_validation(api, db, changes, field, message):
     assert response.status_code == 400
     assert {"field": field, "message": message} in response.get_json()["details"]
     assert count(db, "runs") == 0
+
+
+# More than one store (v2 design sections 6.1 and 6.2) ------------------------------------------
+
+
+def target_line(**changes):
+    item = {
+        "tcin": "00000001",
+        "dpci": "000-00-0001",
+        "name": "Example Dish Soap 20 oz",
+        "department": "Household",
+        "quantity": 1,
+        "weight_item": False,
+        "regular_price_cents": 399,
+        "reduced_price_cents": 399,
+    }
+    item.update(changes)
+    return item
+
+
+def target_offer(offer_id="9000001", **changes):
+    o = {
+        "offer_id": offer_id,
+        "program": "circle_coupon",
+        "name": "Coupon: Example Dish Soap",
+        "description": "$1 off Example Dish Soap",
+        "value_text": "$1 off",
+        "ends_at": "2026-12-31T07:59:59Z",
+        "status": "unclipped",
+        "is_storewide": False,
+        "redemption_limit": 1,
+        "auto_applied": False,
+    }
+    o.update(changes)
+    return o
+
+
+def appcard_offer(offer_id="7000001", **changes):
+    o = {
+        "offer_id": offer_id,
+        "program": "appcard",
+        "program_type": "buy_x_get_y_at_z_dollars_off_trig_list",
+        "name": "Example Yogurt",
+        "value_text": "$1.00 off Example Yogurt",
+        "ends_at": "2026-12-31T07:59:59Z",
+        "status": "unclipped",
+        "upc_list": ["0000000700001", "0000000700002"],
+    }
+    o.update(changes)
+    return o
+
+
+def products(db, vendor):
+    return [
+        dict(r)
+        for r in db.execute(
+            "SELECT id, product_key, upc, bpn, tcin, dpci, name FROM products WHERE vendor = ?"
+            " ORDER BY id",
+            (vendor,),
+        )
+    ]
+
+
+def test_target_receipt_lines_key_by_tcin(api, db):
+    response = post(
+        api,
+        "/api/v1/receipts",
+        {
+            "vendor": "target",
+            "receipts": [
+                receipt("T-1001", line_items=[target_line(), target_line(dpci=None)]),
+                receipt("T-1002", line_items=[target_line(name="Example Dish Soap")]),
+            ],
+        },
+    )
+    assert response.status_code == 200
+    assert response.get_json() == {"receipts_new": 2, "receipts_skipped": 0, "line_items_new": 3}
+    (soap,) = products(db, "target")
+    assert soap["product_key"] == "tcin:00000001"
+    assert (soap["tcin"], soap["dpci"], soap["upc"]) == ("00000001", "000-00-0001", None)
+    assert soap["name"] == "Example Dish Soap 20 oz"  # the first name seen is kept
+    lines = db.execute("SELECT upc, tcin, dpci, product_id FROM line_items").fetchall()
+    assert [tuple(r) for r in lines] == [
+        (None, "00000001", "000-00-0001", soap["id"]),
+        (None, "00000001", None, soap["id"]),
+        (None, "00000001", "000-00-0001", soap["id"]),
+    ]
+    # The vendor's receipt IDs are its own.
+    assert api.get("/api/v1/known-receipts?vendor=target").get_json()["receipt_ids"] == [
+        "T-1001",
+        "T-1002",
+    ]
+    assert api.get("/api/v1/known-receipts?vendor=safeway").get_json()["receipt_ids"] == []
+
+
+def test_products_match_by_bpn_then_upc_then_tcin_then_name(api, db):
+    lines = [
+        {"name": "A", "quantity": 1, "weight_item": False, "bpn": "1", "upc": "2", "tcin": "3"},
+        {"name": "B", "quantity": 1, "weight_item": False, "upc": "2", "tcin": "3"},
+        {"name": "C", "quantity": 1, "weight_item": False, "tcin": "3"},
+        {"name": "Example  Whole Milk", "quantity": 1, "weight_item": False},
+        {"name": "EXAMPLE whole milk", "quantity": 1, "weight_item": False},
+    ]
+    body = {"vendor": "lunardis", "receipts": [receipt("L-1", line_items=lines)]}
+    assert post(api, "/api/v1/receipts", body).status_code == 200
+    keys = [p["product_key"] for p in products(db, "lunardis")]
+    assert keys == ["bpn:1", "upc:2", "tcin:3", "name:example whole milk"]
+    assert db.execute("SELECT count(*) FROM line_items").fetchone()[0] == 5
+
+
+def test_target_offers_map_their_fields_and_eligibility(api, db, clock):
+    response = post(
+        api,
+        "/api/v1/offers",
+        {
+            "vendor": "target",
+            "offers": [
+                target_offer("9000001"),
+                target_offer(
+                    "9000002",
+                    program="circle_bonus",
+                    name="Bonus: $15 off $50 Homecare",
+                    value_text="$15 off",
+                    min_purchase_cents=5000,
+                    is_storewide=True,
+                    redemption_limit=99,
+                ),
+                target_offer("9000003", auto_applied=True),
+                target_offer("9000004", program="circle_points"),
+            ],
+        },
+    )
+    assert response.status_code == 200
+    rows = {
+        r["vendor_offer_id"]: r
+        for r in db.execute("SELECT * FROM offers WHERE vendor = 'target'").fetchall()
+    }
+    assert {k: r["clip_eligible"] for k, r in rows.items()} == {
+        "9000001": 1,
+        "9000002": 1,
+        "9000003": 0,  # auto-applied: nothing to save
+        "9000004": 0,  # not on the allowlist
+    }
+    assert (rows["9000001"]["is_storewide"], rows["9000001"]["redemption_limit"]) == (0, 1)
+    assert (rows["9000002"]["is_storewide"], rows["9000002"]["redemption_limit"]) == (1, 99)
+    assert rows["9000002"]["min_purchase_cents"] == 5000
+    assert rows["9000003"]["auto_applied"] == 1
+    # Safeway's offers were not expired by Target's snapshot.
+    assert db.execute("SELECT count(*) FROM offers WHERE vendor = 'safeway'").fetchone()[0] == 0
+    again = post(api, "/api/v1/offers", {"vendor": "target", "offers": [target_offer("9000001")]})
+    assert again.get_json()["offers_unchanged"] == 1
+    assert again.get_json()["offers_expired"] == 3
+
+
+def test_appcard_offers_use_the_type_allowlist_and_upc_list(api, db, clock):
+    response = post(
+        api,
+        "/api/v1/offers",
+        {
+            "vendor": "lunardis",
+            "offers": [
+                appcard_offer("7000001"),
+                appcard_offer("7000002", program_type="spend_points_for_reward", upc_list=None),
+                appcard_offer("7000003", program_type=None, upc_list=[]),
+            ],
+        },
+    )
+    assert response.status_code == 200
+    eligible = dict(
+        db.execute("SELECT vendor_offer_id, clip_eligible FROM offers WHERE vendor = 'lunardis'")
+    )
+    # An offerType not on the list fails safe: recorded, never clipped.
+    assert eligible == {"7000001": 1, "7000002": 0, "7000003": 0}
+    made = products(db, "lunardis")
+    assert [p["product_key"] for p in made] == ["upc:0000000700001", "upc:0000000700002"]
+    assert {p["name"] for p in made} == {"Item name not found"}
+    linked = db.execute(
+        "SELECT o.vendor_offer_id, p.upc FROM offer_products op JOIN offers o ON o.id = op.offer_id"
+        " JOIN products p ON p.id = op.product_id ORDER BY 1, 2"
+    ).fetchall()
+    assert [tuple(r) for r in linked] == [
+        ("7000001", "0000000700001"),
+        ("7000001", "0000000700002"),
+    ]
+    # A receipt line with one of those UPCs is the same product, and its name replaces the
+    # placeholder.
+    line = {"upc": "0000000700001", "name": "Example Yogurt 32 oz", "quantity": 1}
+    body = {
+        "vendor": "lunardis",
+        "receipts": [receipt("L-1", line_items=[line | {"weight_item": False}])],
+    }
+    assert post(api, "/api/v1/receipts", body).status_code == 200
+    assert products(db, "lunardis")[0]["name"] == "Example Yogurt 32 oz"
+    # A later list replaces the earlier one; an offer that sends no list keeps its own.
+    post(
+        api,
+        "/api/v1/offers",
+        {
+            "vendor": "lunardis",
+            "offers": [appcard_offer("7000001", upc_list=["0000000700002", "0000000700002"])],
+        },
+    )
+    linked = db.execute("SELECT product_id FROM offer_products").fetchall()
+    assert [r[0] for r in linked] == [made[1]["id"]]
+
+
+def test_an_existing_product_with_the_upc_is_reused_for_an_upc_list(api, db, clock):
+    line = line_item(upc="0000000700001", bpn="200000001", name="Example Yogurt", discounts=None)
+    body = {"vendor": "lunardis", "receipts": [receipt("L-1", line_items=[line])]}
+    assert post(api, "/api/v1/receipts", body).status_code == 200
+    post(api, "/api/v1/offers", {"vendor": "lunardis", "offers": [appcard_offer()]})
+    keys = [p["product_key"] for p in products(db, "lunardis")]
+    assert keys == ["bpn:200000001", "upc:0000000700002"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "field", "message"),
+    [
+        ({"is_storewide": 1}, "offers[0].is_storewide", "must be true or false"),
+        ({"auto_applied": "false"}, "offers[0].auto_applied", "must be true or false"),
+        ({"redemption_limit": -1}, "offers[0].redemption_limit", "must be from 0 to 1000000"),
+        ({"upc_list": "0000000700001"}, "offers[0].upc_list", "must be a list"),
+        (
+            {"upc_list": ["0000 0007"]},
+            "offers[0].upc_list[0]",
+            "has characters or a format that is not allowed",
+        ),
+        (
+            {"upc_list": ["1"] * (ingest.MAX_OFFER_UPCS + 1)},
+            "offers[0].upc_list",
+            f"must have at most {ingest.MAX_OFFER_UPCS} entries",
+        ),
+    ],
+)
+def test_new_offer_field_validation(api, db, changes, field, message):
+    response = post(
+        api, "/api/v1/offers", {"vendor": "lunardis", "offers": [appcard_offer(**changes)]}
+    )
+    assert response.status_code == 400
+    assert {"field": field, "message": message} in response.get_json()["details"]
+    assert count(db, "offers") == 0
+
+
+def saved_by(db, vendor="target"):
+    return {
+        r["vendor_offer_id"]: (r["status"], r["saved_by"])
+        for r in db.execute("SELECT * FROM offers WHERE vendor = ?", (vendor,))
+    }
+
+
+def test_saved_by_follows_saves_unsaves_and_snapshots(api, db, clock):
+    def snapshot(*offers):
+        assert (
+            post(api, "/api/v1/offers", {"vendor": "target", "offers": list(offers)}).status_code
+            == 200
+        )
+
+    def events(*evs):
+        body = {"vendor": "target", "machine": "laptop", "events": list(evs)}
+        assert post(api, "/api/v1/clip-events", body).status_code == 200
+
+    snapshot(target_offer("A"), target_offer("B", status="clipped"), target_offer("C"))
+    assert saved_by(db) == {
+        "A": ("unclipped", None),
+        "B": ("clipped", "person"),  # saved in the app by hand
+        "C": ("unclipped", None),
+    }
+    events(
+        event("A", clipped_at="2026-12-02T18:01:00Z"),
+        event("C", clipped_at="2026-12-02T18:01:01Z", result="error"),
+    )
+    assert saved_by(db)["A"] == ("clipped", "extension")
+    assert saved_by(db)["C"] == ("unclipped", None)
+    # The next snapshot shows both saved; who saved them stays as it was.
+    snapshot(
+        target_offer("A", status="clipped"), target_offer("B", status="clipped"), target_offer("C")
+    )
+    assert saved_by(db)["A"] == ("clipped", "extension")
+    assert saved_by(db)["B"] == ("clipped", "person")
+    # The extension unsaves its own offer.
+    events(event("A", clipped_at="2026-12-02T18:02:00Z", action="unclip"))
+    assert saved_by(db)["A"] == ("unclipped", None)
+    rows = db.execute(
+        "SELECT action, result FROM clip_events WHERE vendor_offer_id = 'A' ORDER BY clipped_at"
+    ).fetchall()
+    assert [tuple(r) for r in rows] == [("clip", "ok"), ("unclip", "ok")]
+    # A person unsaving shows up in a snapshot.
+    snapshot(target_offer("A"), target_offer("B"), target_offer("C"))
+    assert saved_by(db)["B"] == ("unclipped", None)
+
+
+def test_clip_event_action_is_checked(api, db):
+    body = {"vendor": "target", "machine": "laptop", "events": [event(action="save")]}
+    response = post(api, "/api/v1/clip-events", body)
+    assert response.status_code == 400
+    assert response.get_json()["details"] == [
+        {"field": "events[0].action", "message": "must be one of: clip, unclip"}
+    ]
+    assert count(db, "clip_events") == 0
+
+
+def test_safeway_clip_marks_saved_by_extension(api, db, clock):
+    post_offers(api, offer("1000001"))
+    post_events(api, event("1000001"))
+    assert saved_by(db, "safeway") == {"1000001": ("clipped", "extension")}
+
+
+def test_run_record_carries_account_label_and_capacity(api, db):
+    response = post(
+        api,
+        "/api/v1/runs",
+        run(
+            vendor="target",
+            account_label="Target (Circle account)",
+            capacity_slots=75,
+            capacity_filled=40,
+        ),
+    )
+    assert response.status_code == 201
+    row = db.execute("SELECT * FROM runs").fetchone()
+    assert (row["vendor"], row["account_label"], row["capacity_slots"], row["capacity_filled"]) == (
+        "target",
+        "Target (Circle account)",
+        75,
+        40,
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "field", "message"),
+    [
+        ({"account_label": "x" * 61}, "account_label", "must be at most 60 characters"),
+        (
+            {"account_label": "Target\nCircle"},
+            "account_label",
+            "must not contain control characters",
+        ),
+        ({"capacity_slots": -1}, "capacity_slots", "must be from 0 to 1000000"),
+        ({"capacity_filled": "40"}, "capacity_filled", "must be a whole number"),
+    ],
+)
+def test_run_record_new_field_validation(api, db, changes, field, message):
+    response = post(api, "/api/v1/runs", run(vendor="target", **changes))
+    assert response.status_code == 400
+    assert {"field": field, "message": message} in response.get_json()["details"]
+    assert count(db, "runs") == 0
+
+
+@pytest.mark.parametrize("vendor", ["target", "lunardis"])
+def test_new_vendors_use_every_ingest_route(api, db, clock, vendor):
+    assert (
+        post(api, "/api/v1/runs/lease", {"vendor": vendor, "machine": "laptop"}).status_code == 200
+    )
+    assert api.get(f"/api/v1/price-targets?vendor={vendor}").status_code == 200
+    body = {"vendor": vendor, "store_id": "9999", "observations": []}
+    assert post(api, "/api/v1/prices", body).status_code == 200
+    assert api.delete(f"/api/v1/runs/lease?vendor={vendor}&machine=laptop").get_json() == {
+        "released": True
+    }

@@ -38,7 +38,7 @@ Request bodies over 4 MiB are refused with 413 (a global ceiling; a route may se
 Liveness check. Opens the database.
 
 ```json
-{"status": "ok", "schema_version": 1}
+{"status": "ok", "schema_version": 2}
 ```
 
 ## Ingest
@@ -55,7 +55,10 @@ The routes the extension uses (design sections 5.4 and 6.5), in
   **Unknown fields are refused**, at every level, and so are unknown query parameters. An
   optional field may be left out or sent as `null`. Strings refuse control characters, and
   only the free-text `description`, clip `error`, and run error `message` may hold newlines.
-- **Every body and query names a `vendor`** (`safeway` for now). An unknown vendor is a 400.
+- **Every body and query names a `vendor`**: `safeway`, `target`, or `lunardis`. An unknown
+  vendor is a 400.
+- **The account fingerprint** applies to every route below that names a vendor, except the
+  salt route itself. See [Account fingerprint](#account-fingerprint).
 - **Identifiers** (receipt, offer, and store IDs, UPCs, BPNs) are 1 to 64 characters from
   `A-Z a-z 0-9 . _ : -`. A machine label is 1 to 64 characters from `A-Z a-z 0-9 . _ -` and
   inner spaces. Program and type codes (`SC`, `ITEM_DISCOUNT`, `DELI CHICKEN`) are up to 64.
@@ -88,6 +91,48 @@ Other refusals: 400 `{"error": "body is not valid JSON"}`, 415
 | `POST /api/v1/runs` | 64 KiB | 100 errors |
 | `POST /api/v1/runs/lease` | 4 KiB | |
 
+### Account fingerprint
+
+One account per store (v2 design section 5.2). The wire contract is shared with the extension
+and does not change:
+
+1. The extension asks for the store's salt with `GET /api/v1/fingerprint-salt?vendor=<v>`.
+2. It computes `HMAC-SHA-256(key = the salt's 32 bytes (bytes.fromhex(salt)), message = the
+   account's own ID as UTF-8)` inside the page and sends only the digest, as 64 lowercase hex
+   digits, in **`X-Account-Fingerprint`** on every ingest request for that vendor, including
+   the lease. The raw account ID never leaves the page.
+3. The server applies it before writing anything:
+   - **No header:** the request goes ahead unchecked, exactly as in v1, so an extension that
+     predates the fingerprint keeps working.
+   - **No pin yet for the vendor:** the digest is pinned (in the same transaction as the
+     request, so a request refused for another reason pins nothing). If no salt has been
+     issued yet, one is created then.
+   - **Same digest as the pin:** the request goes ahead.
+   - **Different digest:** 409, nothing is written, and no lease is granted or released:
+
+     ```json
+     {"error": "account_mismatch", "vendor": "target"}
+     ```
+   - **Malformed header** (not 64 lowercase hex digits, or sent twice): 400 with
+     `{"field": "header.X-Account-Fingerprint", ...}` in `details`.
+4. Pins are per vendor. Only the server CLI changes one: `coupon-clipper repin --vendor
+   <v>` clears the pin (the salt stays) so the next request with the header pins again. No
+   HTTP route sets or clears a pin.
+
+The salt and pin live in the `account_fingerprints` table (`migrations/0002_multi_vendor.sql`).
+The header is not an identity: the auth rule above applies first, whatever it says.
+
+### `GET /api/v1/fingerprint-salt?vendor=target`
+
+The vendor's salt: 32 random bytes as 64 lowercase hex digits, created on the first call and
+the same on every call after that. Asking for it pins nothing, and `X-Account-Fingerprint` is
+not checked here (the extension needs the salt before it can compute one). Query rules as for
+every ingest route: `vendor` is required and nothing else is accepted.
+
+```json
+{"vendor": "target", "salt": "3f1c...64 lowercase hex digits...9a0b"}
+```
+
 ### `GET /api/v1/known-receipts?vendor=safeway`
 
 The receipt IDs already stored, so the extension fetches detail only for new ones.
@@ -100,7 +145,10 @@ The receipt IDs already stored, so the extension fetches detail only for new one
 
 New receipts with their line items. A receipt already stored is skipped whole. Line items
 keep their order (`line_no`); the same product on two lines is two units. Products are
-created or matched by BPN, else UPC, and flagged by the non-product rule.
+created or matched within the vendor by the first of these the line gives: BPN (`bpn:`),
+else UPC (`upc:`), else TCIN (`tcin:`, Target), else the name lowercased with runs of spaces
+made one (`name:`, for a store whose receipts carry no product ID). They are flagged by the
+non-product rule. A TCIN or DPCI the stored product lacks is filled in.
 
 ```json
 {"vendor": "safeway",
@@ -119,9 +167,18 @@ created or matched by BPN, else UPC, and flagged by the non-product rule.
                    {"type": "Sale Savings", "amount_cents": 125}]}]}]}
 ```
 
-Required: `receipt_id`, `purchase_date`, `line_items`, and per line `upc`, `name`,
-`quantity` (for weight items, the weight), and `weight_item`. A receipt ID repeated within
-one request is a 400.
+Required: `receipt_id`, `purchase_date`, `line_items`, and per line `name`, `quantity` (for
+weight items, the weight), and `weight_item`. Optional per line: `upc`, `bpn`, `tcin`, and
+`dpci` (identifiers), plus the prices and discounts above. A receipt ID repeated within one
+request is a 400.
+
+A Target line carries its TCIN and DPCI and usually no UPC:
+
+```json
+{"tcin": "00000001", "dpci": "000-00-0001", "name": "Example Dish Soap 20 oz",
+ "department": "Household", "quantity": 1, "weight_item": false,
+ "regular_price_cents": 399, "reduced_price_cents": 399}
+```
 
 ```json
 {"receipts_new": 1, "receipts_skipped": 0, "line_items_new": 1}
@@ -133,8 +190,17 @@ The full offer gallery, as one snapshot. Each offer is new (inserted), changed (
 the status differs; updated), or unchanged; `last_seen` moves on all three. Stored offers of
 that vendor **missing from the snapshot are marked `expired`**, and so is any offer whose
 `ends_at` has passed. An empty snapshot is refused, so a failed listing cannot expire
-everything. `clip_eligible` is set by the server from the program allowlist (`SC`, `MF`,
-`PD` for Safeway); the extension does not send it.
+everything. `clip_eligible` is set by the server; the extension does not send it. An offer is
+eligible when its `program` is on the vendor's allowlist and it is not `auto_applied`:
+
+| Vendor | Allowed `program` | Also required |
+|---|---|---|
+| `safeway` | `SC`, `MF`, `PD` | |
+| `target` | `circle_coupon` ("Coupon:" offers), `circle_bonus` ("Bonus:" offers) | not `auto_applied` |
+| `lunardis` | `appcard` | `program_type` (AppCard's `offerType`) is `buy_x_get_y_at_z_dollars_off_trig_list` |
+
+Anything else is stored with `clip_eligible` 0 and never clipped, so a new AppCard type fails
+safe until the list in `server/coupon_clipper/ingest.py` is widened by a reviewed change.
 
 ```json
 {"vendor": "safeway",
@@ -150,8 +216,42 @@ everything. `clip_eligible` is set by the server from the program allowlist (`SC
    "status": "unclipped"}]}
 ```
 
-Required: `offer_id`, `program`, and `status` (`unclipped` or `clipped`). The Safeway mapping
-for each field is in the `offers` table's comments in `migrations/0001_initial.sql`.
+Required: `offer_id`, `program`, and `status` (`unclipped` or `clipped`; for Target, saved
+or not). The Safeway mapping for each field is in the `offers` table's comments in
+`migrations/0001_initial.sql`, and the Target and AppCard mappings in
+`migrations/0002_multi_vendor.sql`.
+
+Optional fields added for Target and Lunardi's:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `is_storewide` | boolean | Target's `is_storewide`. |
+| `redemption_limit` | 0 to 1,000,000 | Uses per offer (Target). |
+| `auto_applied` | boolean | Applies at checkout with no save (Target). Never clip eligible. |
+| `upc_list` | list of up to 1,000 identifiers | Qualifying UPCs (AppCard's `upcList`). |
+
+```json
+{"vendor": "lunardis",
+ "offers": [{"offer_id": "7000001", "program": "appcard",
+             "program_type": "buy_x_get_y_at_z_dollars_off_trig_list",
+             "name": "Example Yogurt", "value_text": "$1.00 off Example Yogurt",
+             "ends_at": "2026-12-31T07:59:59Z", "status": "unclipped",
+             "upc_list": ["0000000700001", "0000000700002"]}]}
+```
+
+**`upc_list`** replaces the offer's qualifying products (`offer_products`) with the vendor's
+products carrying those UPCs, creating a `upc:` product named "Item name not found" for a UPC
+not seen yet (a receipt line's real name replaces it later). An offer sent without the field
+keeps the products it has. The deal matcher puts an offer with a listed product the household
+buys in the `product` tier.
+
+**Who saved it.** The server keeps `saved_by` on each offer for the Target save plan (#42):
+`extension` when an ok clip event saved it, `person` when a snapshot shows it saved and the
+extension had not saved it, and null when it is not saved. A snapshot showing an offer unsaved
+sets null; one showing it saved keeps an `extension` mark. The offers table also has
+`no_resave_since`, which only the save plan writes (when a person removed an offer the
+extension saved); ingest never reads or changes it. Both are described in the table's comments
+in `migrations/0002_multi_vendor.sql`. Neither changes the counts in the response.
 
 **Price-type offers become price observations.** A current offer that states a sale price (a
 `value_text` such as `$7.89 Each`, `2 for $5.00`, or `$2.99/lb`) and is either `program` `PD`
@@ -192,8 +292,11 @@ marks a stored `unclipped` offer `clipped`.
              "http_status": 429, "error": "Too Many Requests"}]}
 ```
 
-`result` is `ok` or `error`; `http_status` (100 to 599) and `error` (up to 500 characters) are
-optional.
+`result` is `ok` or `error`; `http_status` (100 to 599), `error` (up to 500 characters), and
+`action` are optional. `action` is `clip` (the default) or `unclip`, Target's unsave, which the
+extension makes only on offers it saved itself. An ok `clip` marks the offer `clipped` with
+`saved_by` `extension`; an ok `unclip` of a clipped offer marks it `unclipped` with no
+`saved_by`. Expired offers are left as they are.
 
 ```json
 {"events_new": 2, "events_duplicate": 0}
@@ -243,6 +346,10 @@ extends it):
            "expires_at": "2026-12-02T18:30:00Z"}}
 ```
 
+With an `X-Account-Fingerprint` that differs from the vendor's pin, it is 409
+`{"error": "account_mismatch", "vendor": "target"}` and no lease is granted (see
+[Account fingerprint](#account-fingerprint)); the extension stops that vendor.
+
 While another machine's lease is live, it is 409 and the run is skipped:
 
 ```json
@@ -272,7 +379,10 @@ linked to the run.
 ```
 
 Required: `vendor`, `machine`, `started_at`, and `status`. `ended_at` may not be before
-`started_at`. Each error has a `step` (`session`, `receipts`, `offers`, `clip`, `prices`, or
+`started_at`. Optional for v2 stores: `account_label`, the owner's own short label for the
+account the store ran under (at most 60 characters, for example `"Target (Circle account)"`;
+never a name or phone number), and Target's `capacity_slots` and `capacity_filled` (saved-offer
+slots in total and in use, 0 to 1,000,000). Each error has a `step` (`session`, `receipts`, `offers`, `clip`, `prices`, or
 `server`) and a `message`, and optionally `http_status`, `offer_id`, and `at`.
 
 A new record is 201 `{"run_id": 7, "duplicate": false}`; the same machine and start time
@@ -281,20 +391,48 @@ again is 200 `{"run_id": 7, "duplicate": true}` and changes nothing.
 ## Read
 
 Used by the MCP sidecar and the status page (design sections 6.5 and 7). All are `GET`, never
-write, and follow the auth rule above. Every one takes `vendor` (default `safeway`); an
-unknown vendor is refused with 400 `{"error": "unknown vendor"}`. Any other bad argument is a
-400 with an `error` message.
+write, and follow the auth rule above. An unknown vendor is refused with 400
+`{"error": "unknown vendor"}`. Any other bad argument is a 400 with an `error` message.
+
+### Stores: the `vendor` argument
+
+Every read route takes an optional `vendor` (v2 design section 6.4):
+
+| `vendor` | Answer |
+|---|---|
+| left out | **Exactly the v1 answer for Safeway**, byte for byte: nothing is tagged and nothing is added. The live MCP sidecar sends no `vendor` and relies on this until it moves to `vendor=all` (v2 build step 8); only after that does a missing `vendor` change meaning. `server/tests/test_v1_read_answers.py` pins it against answers v1 itself produced. |
+| `safeway`, `target`, or `lunardis` | That store. Every deal, offer in a deal, basket offer, product, clip event, and run carries `"vendor"`. |
+| `all` | Every store with data, tagged the same way, with a combined top-level `freshness`. |
+
+**Which stores `all` covers:** every vendor with at least one run, receipt, or offer recorded,
+Safeway first, then in the order the stores were added. The extension only reports stores the
+owner enabled, so a store never set up does not make the answer stale. With no data at all,
+Safeway alone, so the answer still says nothing has run.
+
+**Combined freshness** (`vendor=all`): each store keeps its own `freshness` block, and the
+top-level one is
+
+```json
+{"ok": false, "stale": true, "stale_after_days": 7,
+ "warnings": ["Target: Data is stale: the last good run was 12 days ago (2026-11-20, on laptop). Deals may have changed since."],
+ "stores": [{"vendor": "safeway", "ok": true, "stale": false},
+            {"vendor": "target", "ok": false, "stale": true}]}
+```
+
+`ok` is true only when every store's is, `stale` is true when any store's is, and each warning
+starts with the store's name. One stale store does not mark the others stale.
 
 Prices are integer cents per unit: per item, or per pound when `unit` is `lb`. Server
 timestamps are UTC ISO 8601 ending in `Z`; `last_bought` is a store-local date.
 
 ### Freshness
 
-`summary` and `deals` carry a `freshness` object. A good run is one with status `ok` or
-`clip_errors`. Data is **stale** when there has been no good run, or the last one ended more
+`summary` and `deals` carry a `freshness` object, one per store. A good run is one with status
+`ok` or `clip_errors`. Data is **stale** when there has been no good run, or the last one ended more
 than 7 days ago. `warnings` lists the problems, most important first (stale, then signed out,
 then 5 or more clip failures in a row), so a caller can lead with them. `ok` is true when there
-are none.
+are none. The signed-out and clip-failure warnings name the store and where to sign in again
+(`safeway.com`, `target.com`, or `appcard.com` for Lunardi's).
 
 ```json
 {
@@ -401,7 +539,7 @@ when either amount is unknown.
 
 ### `GET /api/v1/summary`
 
-What `get_trip_summary` returns.
+What `get_trip_summary` returns. With no `vendor`, the v1 answer:
 
 ```json
 {
@@ -418,9 +556,54 @@ What `get_trip_summary` returns.
 - `as_of` is when the last good run ended, or null if there has been none.
 - `top_deals` holds 2 to 5 deals: every deal scoring 30 or more, up to 5, topped up to 2 with
   the next best if fewer qualify. It is empty only when there are no deals at all.
-- `counts`: `clipped_this_week` is distinct offers clipped successfully in the last 7 days,
-  `clipped_total` is current offers that are clipped, and `offers_available` is current offers
-  (not expired, started, and not past their end).
+- `counts`: `clipped_this_week` is distinct offers clipped successfully in the last 7 days
+  (unclips do not count), `clipped_total` is current offers that are clipped, and
+  `offers_available` is current offers (not expired, started, and not past their end).
+
+**One store** (`vendor=target`): one **store block**, with `generated_at` after `vendor`:
+
+```json
+{
+  "vendor": "target",
+  "generated_at": "2026-12-02T16:00:00Z",
+  "name": "Target",
+  "account_label": "Target (Circle account)",
+  "as_of": "2026-12-02T14:04:00Z",
+  "freshness": {"ok": true, "stale": false, "...": "..."},
+  "top_deals": [{"vendor": "target", "...": "a deal, its offers tagged too"}],
+  "basket_offers": [{"vendor": "target", "...": "a basket offer"}],
+  "counts": {"clipped_this_week": 3, "clipped_total": 40, "offers_available": 212,
+             "not_clip_eligible": 9},
+  "slots": {"filled": 41, "total": 75}
+}
+```
+
+A store block always has these keys, in this order:
+
+| Key | Meaning |
+|---|---|
+| `vendor`, `name` | The store's id and display name. |
+| `account_label` | The owner's label from the newest run that sent one, or null. |
+| `as_of`, `freshness`, `top_deals`, `basket_offers` | As in v1, for this store, tagged. |
+| `counts` | v1's three, plus `not_clip_eligible`: current offers the extension will not clip (off the allowlist, or auto-applied). |
+| `slots` | **Target only** (absent for other stores): `{"filled", "total"}` from the newest run that reported capacity, or null before any did. |
+
+**All stores** (`vendor=all`):
+
+```json
+{
+  "vendor": "all",
+  "generated_at": "2026-12-02T16:00:00Z",
+  "freshness": {"ok": true, "stale": false, "stale_after_days": 7, "warnings": [],
+                "stores": [{"vendor": "safeway", "ok": true, "stale": false},
+                           {"vendor": "target", "ok": true, "stale": false}]},
+  "top_deals": [{"vendor": "target", "...": "a deal"}, {"vendor": "safeway", "...": "a deal"}],
+  "stores": [{"vendor": "safeway", "...": "a store block"},
+             {"vendor": "target", "...": "a store block"}]
+}
+```
+
+The overall `top_deals` ranks every store's deals together by score with the same 2 to 5 rule.
 
 ### `GET /api/v1/deals`
 
@@ -438,7 +621,9 @@ Ranked deals, best first.
  "total": 14, "deals": [{"...": "a deal"}]}
 ```
 
-`total` counts the deals that matched before `limit`.
+`total` counts the deals that matched before `limit`. With `vendor=<store>` the deals (and the
+offers in them) carry `vendor`. With `vendor=all`, `vendor` is `"all"`, deals from every store
+are ranked together, and `freshness` is the combined block.
 
 ### `GET /api/v1/clips`
 
@@ -467,6 +652,14 @@ Lists are newest first and hold at most 500 entries each; `truncated` is true wh
 `name` and `value_text` are null when the event's offer is not stored. `failure_streak` is the
 number of most recent clip events, at any time, that failed in a row.
 
+With `vendor=<store>` or `vendor=all`, the answer adds to the above:
+
+- every event carries `vendor` and `action`, and every run carries `vendor`, `account_label`,
+  `capacity_slots`, and `capacity_filled`
+- `clipped` holds only `clip` events; `unclipped` lists the ok `unclip` events (Target unsaves),
+  and `counts` gains `unclipped`
+- `failure_streaks` maps each store to its streak; `failure_streak` is the longest of them
+
 ### `GET /api/v1/products?q=`
 
 "How often do I buy X". `q` is required (at most 100 characters, with at least one letter or
@@ -489,7 +682,12 @@ digit); every word must appear in the product's name, brand, or department. `lim
 items), and `regular_price_cents` the median before them. `units_bought` is a count, or pounds
 for weight items.
 
+With `vendor=<store>` or `vendor=all`, each product carries `vendor` first. Product ids and
+purchase counts are per store: the same item bought at two stores is two products.
+
 ### `GET /`
 
-The read-only status page, as HTML: any freshness warnings, counts, the top 10 deals with their
-reasons, basket offers, and the last 10 runs. It is the server's only page.
+The read-only status page, as HTML, with **one section per store** (the stores `vendor=all`
+covers; `?vendor=<store>` shows one): the store's account label, any freshness warnings,
+counts (including offers not clipped by rule, and Target's saved-offer slots), the top 10
+deals with their reasons, basket offers, and the last 10 runs. It is the server's only page.

@@ -772,8 +772,23 @@ def _deal_sort_key(deal: dict) -> tuple:
         -deal["score"],
         -(deal["savings_cents"] or 0),
         _sort_ts(deal["expires"]),
+        # Deals from several stores are ranked together; untagged deals all sort as one store.
+        deal.get("vendor") or "",
         deal["id"],
     )
+
+
+def rank_deals(deals: list[dict]) -> list[dict]:
+    """``deals`` (possibly from several stores, tagged by ``with_vendor``) best first."""
+    return _unique_ids(sorted(deals, key=_deal_sort_key))
+
+
+def with_vendor(deal: dict, vendor: str) -> dict:
+    """A deal or basket offer tagged with its store, and each of its offers too."""
+    tagged = {"vendor": vendor, **deal}
+    if "offers" in deal:
+        tagged["offers"] = [{"vendor": vendor, **o} for o in deal["offers"]]
+    return tagged
 
 
 def find_deals(
@@ -838,12 +853,14 @@ def find_deals(
 
 
 def _unique_ids(deals: list[dict]) -> list[dict]:
-    """Each deal id once, first (best) occurrence kept: a guard so no deal is ever listed twice."""
-    seen: set[str] = set()
+    """Each deal id once per store, first (best) occurrence kept: a guard so no deal is ever
+    listed twice. Two stores may use the same id for different deals."""
+    seen: set[tuple[str | None, str]] = set()
     unique = []
     for deal in deals:
-        if deal["id"] not in seen:
-            seen.add(deal["id"])
+        key = (deal.get("vendor"), deal["id"])
+        if key not in seen:
+            seen.add(key)
             unique.append(deal)
     return unique
 
