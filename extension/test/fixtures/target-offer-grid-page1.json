@@ -1,0 +1,108 @@
+{
+  "data": {
+    "recommended_deals": {
+      "deals": [
+        {
+          "circle_offer": {
+            "id": "800000001",
+            "added": false,
+            "auto_applied": false,
+            "offer_status": "active",
+            "value": "$3 off",
+            "offer_description": "Save $3.00 ONE Example Brand cereal 12 oz",
+            "title": "$3 off",
+            "subtitle": "Example subtitle",
+            "expiration_date": "2026-12-09",
+            "expiration_time": 1796889599,
+            "redemption_limit": 1,
+            "eligible_items_url": "https://www.target.com/pl/800000001",
+            "in_store": true,
+            "online": true,
+            "personalized": false,
+            "tactic": "Segmented",
+            "membership_offer_type": "base",
+            "message": {
+              "short_description": "Coupon: $3 off"
+            }
+          }
+        },
+        {
+          "circle_offer": {
+            "id": "800000002",
+            "added": false,
+            "auto_applied": false,
+            "offer_status": "active",
+            "value": "$15 off",
+            "offer_description": "$15 off when you spend $50 on Homecare items",
+            "title": "$15 off",
+            "subtitle": "Example subtitle",
+            "expiration_date": "2026-12-09",
+            "expiration_time": 1796889599,
+            "redemption_limit": 1,
+            "eligible_items_url": "https://www.target.com/pl/800000002",
+            "in_store": true,
+            "online": true,
+            "personalized": false,
+            "tactic": "Segmented",
+            "membership_offer_type": "base",
+            "message": {
+              "short_description": "Bonus: $15 off"
+            }
+          }
+        },
+        {
+          "circle_offer": {
+            "id": "800000003",
+            "added": true,
+            "auto_applied": false,
+            "offer_status": "active",
+            "value": "$2 off",
+            "offer_description": "Save $2.00 ONE Example Brand coffee",
+            "title": "$2 off",
+            "subtitle": "Example subtitle",
+            "expiration_date": "2026-12-09",
+            "expiration_time": 1796889599,
+            "redemption_limit": 1,
+            "eligible_items_url": "https://www.target.com/pl/800000003",
+            "in_store": true,
+            "online": true,
+            "personalized": false,
+            "tactic": "Segmented",
+            "membership_offer_type": "base",
+            "message": {
+              "short_description": "Coupon: $2 off"
+            }
+          }
+        },
+        {
+          "circle_offer": {
+            "id": "800000004",
+            "added": false,
+            "auto_applied": true,
+            "offer_status": "active",
+            "value": "$1 off",
+            "offer_description": "Save $1.00 ONE Example Brand snack",
+            "title": "$1 off",
+            "subtitle": "Example subtitle",
+            "expiration_date": "2026-12-09",
+            "expiration_time": 1796889599,
+            "redemption_limit": 1,
+            "eligible_items_url": "https://www.target.com/pl/800000004",
+            "in_store": true,
+            "online": true,
+            "personalized": false,
+            "tactic": "Segmented",
+            "membership_offer_type": "base",
+            "message": {
+              "short_description": "Coupon: $1 off"
+            }
+          }
+        }
+      ],
+      "pagination": {
+        "next_token": "synthetic-token-2",
+        "estimated_total_rec_count": 7
+      }
+    }
+  }
+}

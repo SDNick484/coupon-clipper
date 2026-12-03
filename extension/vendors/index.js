@@ -15,12 +15,20 @@
 //                         stops that store instead of counting a failure
 //   siteHeaders           optional: fixed request headers read from the page (lib/site-headers.js)
 //   hasAccountId          true when the adapter has accountId() (the account fingerprint)
+//   hasCapacity           optional: true when the adapter has capacity() and unclip(), a store
+//                         with a saved-offer cap (Target). Its clip step saves by the server's
+//                         save plan instead of clipping everything (lib/steps.js, v2 design 5.3)
+//   settingsFields        optional: the store's own settings, shown on the options page and
+//                         passed to the run ([{ key, label, hint, min, max, default }], whole
+//                         numbers; lib/settings.js)
 //   enabledByDefault      optional: true only for Safeway; every new store starts disabled
 //   createAdapter({ exec, siteHeaders, now, random })
 //                         the adapter for one run, inside the session tab. It has the members
 //                         above plus checkSession(), listReceipts(), getReceipt(id),
 //                         listOffers(), clip(offer), and optionally takeWarnings(),
-//                         accountId(), capacity(), and unclip(offer).
+//                         accountId(), capacity(), unclip(offer), and reserve(slots, options).
+//                         capacity() is { slots, filled, saved: [offer ids] }; unclip is only
+//                         ever called on an ID the server's save plan put in `unsave`.
 //
 // accountId() returns the account's own stable ID, read in the page. The core only hashes it
 // (lib/fingerprint.js) and never stores, logs, or sends it.

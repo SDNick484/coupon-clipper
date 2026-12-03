@@ -9,6 +9,8 @@
 //   LeaseHeldError (any other 409 from the lease routes), ServerHttpError (any other refusal).
 // - The account fingerprint (v2 design 5.2): a client made with withFingerprint(hex) sends
 //   X-Account-Fingerprint on every request, for one vendor's ingest. The base client sends none.
+// - The save plan (v2 design 5.3 and 6.3): POST /api/v1/save-plan, an ingest route (the same auth
+//   rule and fingerprint header). Its answer is checked in full before anything uses it.
 
 import { SERVER_LEASE_TIMEOUT_MS, SERVER_TIMEOUT_MS } from './constants.js';
 
@@ -48,6 +50,26 @@ export class AccountMismatchError extends ServerHttpError {
 
 export const FINGERPRINT_HEADER = 'X-Account-Fingerprint';
 const HEX64 = /^[0-9a-f]{64}$/;
+// An offer ID as the server's ingest rules allow it (docs/api.md "Identifiers").
+const OFFER_ID = /^[A-Za-z0-9._:-]{1,64}$/;
+const PLAN_LISTS = ['save', 'unsave', 'keep'];
+const MAX_PLAN_IDS = 5000;
+
+// The save plan answer, { save, unsave, keep }, each a list of offer IDs. Anything else (a missing
+// or extra list, a non-string or malformed ID, a list over MAX_PLAN_IDS) is refused whole, so a
+// malformed plan can never make the extension unsave something.
+export function parseSavePlan(json) {
+  const malformed = () => new ServerHttpError(200, 'the server sent a malformed save plan', null);
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw malformed();
+  const plan = {};
+  for (const name of PLAN_LISTS) {
+    const list = json[name];
+    if (!Array.isArray(list) || list.length > MAX_PLAN_IDS) throw malformed();
+    for (const id of list) if (typeof id !== 'string' || !OFFER_ID.test(id)) throw malformed();
+    plan[name] = [...new Set(list)];
+  }
+  return plan;
+}
 
 function isGatewayStatus(status) {
   return status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 530);
@@ -158,6 +180,12 @@ export function createServerClient(options) {
     },
     postRun(record) {
       return request('POST', '/api/v1/runs', { body: record });
+    },
+    // POST /api/v1/save-plan with { vendor, slots, reserve, saved }: the account's slot cap, the
+    // slots to keep free, and the IDs saved now. Returns { save, unsave, keep } (parseSavePlan).
+    async savePlan(vendor, { slots, reserve, saved }) {
+      const result = await request('POST', '/api/v1/save-plan', { body: { vendor, slots, reserve, saved } });
+      return parseSavePlan(result);
     },
   };
 }

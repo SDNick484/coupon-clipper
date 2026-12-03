@@ -1,6 +1,7 @@
 // The per-store part of the options page (v2 design 5.2 and 5.6), as plain data: options.js
 // renders it. Built from the vendor registry, so a new store gets its switch and label with no
-// change here. A store starts disabled unless its registry entry says otherwise (Safeway).
+// change here, and its own settings fields (`settingsFields`, Target's reserve slots) the same
+// way. A store starts disabled unless its registry entry says otherwise (Safeway).
 
 import { siteName } from '../lib/session-tab.js';
 import { vendorSettings } from '../lib/settings.js';
@@ -14,16 +15,34 @@ function domIds(id) {
   return { enabled: `vendor-${id}-enabled`, label: `vendor-${id}-label`, error: `vendor-${id}-error` };
 }
 
+function extraId(vendorId, key) {
+  return `vendor-${vendorId}-${key}`;
+}
+
+function settingsFieldsOf(vendor) {
+  return Array.isArray(vendor.settingsFields) ? vendor.settingsFields : [];
+}
+
 export function vendorFields(vendors, settings) {
   return vendors.map((vendor) => {
-    const { enabled, accountLabel } = vendorSettings(settings, vendor);
+    const own = vendorSettings(settings, vendor);
     return {
       id: vendor.id,
       name: vendor.name,
       switchText: `Run at ${vendor.name} (sign in on ${siteName(vendor.origin)} yourself first)`,
-      enabled,
-      accountLabel,
+      enabled: own.enabled,
+      accountLabel: own.accountLabel,
       ids: domIds(vendor.id),
+      // The store's own settings: one number input each.
+      extras: settingsFieldsOf(vendor).map((field) => ({
+        key: field.key,
+        id: extraId(vendor.id, field.key),
+        label: field.label,
+        hint: field.hint,
+        min: field.min,
+        max: field.max,
+        value: own[field.key],
+      })),
     };
   });
 }
@@ -34,6 +53,7 @@ export function readVendorFields(vendors, read) {
   for (const vendor of vendors) {
     const ids = domIds(vendor.id);
     out[vendor.id] = { enabled: Boolean(read(ids.enabled).checked), accountLabel: read(ids.label).value };
+    for (const field of settingsFieldsOf(vendor)) out[vendor.id][field.key] = read(extraId(vendor.id, field.key)).value;
   }
   return out;
 }

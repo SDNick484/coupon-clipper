@@ -1,8 +1,9 @@
 // The Target vendor adapter (v2 design 5.1 to 5.4): session check, the account fingerprint's
-// account ID, and purchase history. `target` at the bottom is its entry in the vendor registry
-// (vendors/index.js). Saving offers is issue #43 and is not here yet: listOffers() and clip()
-// exist so the adapter has the interface, and say so when called. The core skips the offers
-// step for a store that answers listOffers() with a `notImplemented` error (lib/steps.js).
+// account ID, purchase history, and saving offers: the "Coupons to apply" grid (listOffers), the
+// account's saved-offer slots (capacity), save (clip), and unsave (unclip). `target` at the
+// bottom is its entry in the vendor registry (vendors/index.js). Which offers to save and unsave
+// is not decided here: the core asks the server for a save plan (lib/steps.js, v2 design 5.3),
+// and unclip is only ever called on an ID that plan put in `unsave`.
 //
 // Target's calls only work from inside a target.com page (docs/target-api.md), so the adapter
 // never calls Target itself. It is given `exec(func, args)`, which runs a function in the page's
@@ -21,17 +22,30 @@
 // stops the store (lib/steps.js). Only the paths named below are used.
 //
 // UNVERIFIED against the live site: a full run of this module. docs/target-api.md says what was
-// captured; target-normalize.js lists the response fields that are assumptions.
+// captured; target-normalize.js lists the response fields that are assumptions. The save and
+// unsave requests in particular were never seen (docs/target-api.md "Saving and unsaving"):
+//   - save: POST <postOfferV1 path>/<offer id>?location_id=<store>, no body, with the loyalty
+//     headers. The path comes from the page config; the method, the query, the empty body, and
+//     the headers follow CouponSweep's content/target.js (MIT, see NOTICE). No code is copied.
+//   - unsave: DELETE <deleteOfferV1 path>/<offer id>?location_id=<store>, the same shape. Only
+//     the path name is known (from the page config); the method is the name's, and the rest is
+//     assumed to match the save. CouponSweep never unsaves.
 
 import { DEFAULT_PACING } from '../lib/constants.js';
 import { randomBetween } from '../lib/pacing.js';
 import {
   NormalizeError,
+  PROGRAM_BONUS,
+  PROGRAM_COUPON,
   guestIdFrom,
   normalizeOnlineOrder,
   normalizeOrderHeader,
   normalizeStoreReceipt,
+  normalizeTargetOffer,
+  offerPageFrom,
   orderListFrom,
+  redeemedCountsFrom,
+  savedOffersFrom,
 } from './target-normalize.js';
 
 export const TARGET_ID = 'target';
@@ -42,12 +56,21 @@ export const TARGET_ORIGIN = 'https://www.target.com';
 export const TARGET_SESSION_URL = `${TARGET_ORIGIN}/deals/all?facet=tap_to_apply`;
 
 const API_ORIGIN = 'https://api.target.com';
+const REDSKY_ORIGIN = 'https://redsky.target.com';
 const ORDER_HISTORY_PATH = '/guest_order_aggregations/v1/order_history';
 const SAVED_OFFERS_FALLBACK_PATH = '/loyalty_guest_offerlists/v1/external';
-// Where the page's own config names the saved-offers path (docs/target-api.md); preferred.
-const SAVED_OFFERS_CONFIG_PATH = ['apiPlatform', 'apis', 'loyaltyGuestOfferLists', 'endpointPaths', 'getSavedOffersV1'];
+const OFFER_GRID_PATH = '/redsky_aggregations/v1/web/get_circle_noncircle_recommended_promotions_v1';
+// Where the page's own config names the saved-offer paths (docs/target-api.md); preferred over
+// the fallback path above, which is what the capture saw for all three.
+const OFFER_LISTS = ['apiPlatform', 'apis', 'loyaltyGuestOfferLists', 'endpointPaths'];
+const SAVED_OFFERS_CONFIG_PATH = [...OFFER_LISTS, 'getSavedOffersV1'];
+const SAVE_OFFER_CONFIG_PATH = [...OFFER_LISTS, 'postOfferV1'];
+const UNSAVE_OFFER_CONFIG_PATH = [...OFFER_LISTS, 'deleteOfferV1'];
 const ORDER_PAGE_SIZE = 10;
 const MAX_ORDER_PAGES = 100; // a sanity bound on paging: 1,000 orders per kind
+const MAX_OFFER_PAGES = 40; // 800 offers at 20 a page; the capture saw 272 over 14 pages
+// An offer ID as it may appear in a URL path: what the server accepts, less the dot and colon.
+const OFFER_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 // Pacing (v2 design 5.4). Between list pages: a random 1.2 to 2.2 s. Between receipt detail
 // calls and clips: a random 0.9 to 1.8 s (CouponSweep's numbers). Stop: the first 435 or
@@ -63,17 +86,34 @@ export const TARGET_PACING = Object.freeze({
   maxReceiptDetails: TARGET_MAX_RECEIPT_DETAILS,
 });
 
-// No offers are clipped by this adapter yet; #43 fills this in (every active "Coupons to apply"
-// offer with added and auto_applied false, v2 design 5.1).
-export const TARGET_CLIP_ALLOWLIST = Object.freeze([]);
+// What may ever be saved (v2 design 5.1): active "Coupons to apply" offers, brand coupons and
+// category bonuses, that are not saved yet and not auto_applied (lib/steps.js clipTargets). An
+// offer of any other program is recorded and never saved.
+export const TARGET_CLIP_ALLOWLIST = Object.freeze([PROGRAM_COUPON, PROGRAM_BONUS]);
 
-export class NotImplementedError extends Error {
-  constructor(what) {
-    super(`${what} is not implemented yet`);
-    this.name = 'NotImplementedError';
-    this.notImplemented = true;
-  }
+// The reserve (v2 design 5.3, step 4): slots kept free so a person can still save something by
+// hand. The owner's setting (default 5) or 10% of the account's cap, whichever is larger, and
+// never more than the cap.
+export const TARGET_RESERVE_DEFAULT = 5;
+export const TARGET_RESERVE_SHARE = 0.1;
+export function targetReserve(slots, reserveSlots = TARGET_RESERVE_DEFAULT) {
+  if (!Number.isInteger(slots) || slots <= 0) return 0;
+  const own = Number.isInteger(reserveSlots) && reserveSlots >= 0 ? reserveSlots : TARGET_RESERVE_DEFAULT;
+  return Math.min(slots, Math.max(own, Math.ceil(slots * TARGET_RESERVE_SHARE)));
 }
+
+// The store's own settings, shown on the options page and validated there (lib/settings.js
+// vendorSettings and validateSettings, options/options-view.js).
+export const TARGET_SETTINGS_FIELDS = Object.freeze([
+  Object.freeze({
+    key: 'reserveSlots',
+    label: 'Reserve slots',
+    hint: 'Saved-offer slots to keep free for saving by hand in the Target app. The larger of this and 10% of the account\'s slots is kept free.',
+    min: 0,
+    max: 1000,
+    default: TARGET_RESERVE_DEFAULT,
+  }),
+]);
 
 export class TargetHttpError extends Error {
   constructor(status, detail) {
@@ -131,11 +171,14 @@ export function pageReadSession() {
   }
 }
 
-// req: { url, method, auth, configPath }. Same-origin-to-the-page fetch with the page's cookies.
-// auth 'order' adds x-api-key from services.apiPlatform.apiKey; auth 'loyalty' adds x-api-key from
-// services.apiPlatform.circleOfferLoyaltyKeys.loyaltyApiKey and Authorization from .loyaltyClientKey.
-// The keys are read here and never returned. With configPath, the URL's path is the page
-// config's value at that path under services (when it is a string), else the one in `url`.
+// req: { url, method, auth, configPath, pathSuffix }. Same-origin-to-the-page fetch with the
+// page's cookies. auth 'order' adds x-api-key from services.apiPlatform.apiKey; auth 'loyalty'
+// adds x-api-key from services.apiPlatform.circleOfferLoyaltyKeys.loyaltyApiKey and Authorization
+// from .loyaltyClientKey; auth 'redsky' adds the `key` query parameter from
+// services.redskyAggregations.apiKey (or services.redsky.apiKey) and `visitor_id` from the
+// visitorId cookie. The keys and the visitor ID are read here and never returned. With
+// configPath, the URL's path is the page config's value at that path under services (when it is
+// a string) followed by pathSuffix ('/<offer id>'), else the one in `url`, which already has it.
 //
 // Returns { ok, status, json, notJson, html, captcha, error }. Never returns the body of a
 // failed call, since it may carry account details.
@@ -160,10 +203,28 @@ export async function pageFetchJson(req) {
     if (Array.isArray(req.configPath)) {
       let value = services;
       for (const key of req.configPath) value = value == null ? undefined : value[key];
-      if (typeof value === 'string' && /^[A-Za-z0-9_\/.-]{1,200}$/.test(value)) {
+      const suffix = typeof req.pathSuffix === 'string' ? req.pathSuffix : '';
+      if (typeof value === 'string' && /^[A-Za-z0-9_\/.-]{1,200}$/.test(value) && /^(\/[A-Za-z0-9_-]{1,64})?$/.test(suffix)) {
         const from = new URL(req.url);
-        url = `${from.origin}/${value.replace(/^\/+/, '')}${from.search}`;
+        url = `${from.origin}/${value.replace(/^\/+/, '').replace(/\/+$/, '')}${suffix}${from.search}`;
       }
+    }
+    if (req.auth === 'redsky') {
+      const redsky = services.redskyAggregations || services.redsky || {};
+      const key = typeof redsky.apiKey === 'string' && redsky.apiKey !== '' ? redsky.apiKey : null;
+      const found = document.cookie.match(/(?:^|;\s*)visitorId=([^;]*)/);
+      let visitor = found ? found[1] : '';
+      try {
+        visitor = decodeURIComponent(visitor);
+      } catch {
+        // Use it as is.
+      }
+      if (key === null) return { ok: false, status: 0, error: 'no site keys in the page' };
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(visitor)) return { ok: false, status: 0, error: 'no visitor ID in the page' };
+      const withKey = new URL(url);
+      withKey.searchParams.set('key', key);
+      withKey.searchParams.set('visitor_id', visitor);
+      url = withKey.toString();
     }
     const response = await fetch(url, { method: req.method || 'GET', credentials: 'include', headers });
     const type = (response.headers && response.headers.get('content-type')) || '';
@@ -204,6 +265,31 @@ function orderHistoryUrl(kind, page, pageSize) {
   return `${API_ORIGIN}${ORDER_HISTORY_PATH}?${query}`;
 }
 
+function offerGridUrl(storeId, token) {
+  const query = [
+    'placement_id=deals_offer_grid_tap',
+    `pricing_store_id=${encodeURIComponent(storeId)}`,
+    `purchasable_store_ids=${encodeURIComponent(storeId)}`,
+    `page=${encodeURIComponent('/deals/all')}`,
+    'channel=WEB',
+  ];
+  if (token) query.push(`page_token=${encodeURIComponent(token)}`);
+  return `${REDSKY_ORIGIN}${OFFER_GRID_PATH}?${query.join('&')}`;
+}
+
+// The save and unsave request for one offer (see the UNVERIFIED note at the top).
+function offerRequest(offerId, storeId, method, configPath) {
+  return {
+    url: `${API_ORIGIN}${SAVED_OFFERS_FALLBACK_PATH}/${offerId}?location_id=${encodeURIComponent(storeId)}`,
+    method,
+    auth: 'loyalty',
+    configPath,
+    pathSuffix: `/${offerId}`,
+  };
+}
+
+const SETUP_ERRORS = ['no site keys in the page', 'no visitor ID in the page'];
+
 function newestFirst(a, b) {
   const key = (h) => `${h.purchase_date}T${h.purchase_time || '00:00'}`;
   return key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0;
@@ -224,6 +310,8 @@ export function createTargetAdapter({
   let warnings = [];
   let calls = 0;
   let challenged = null;
+  let storeId; // from checkSession (undefined until then); null when no store is picked
+  let redeemed = new Map(); // offer ID -> redeemed_count, from checkSession's saved-offers GET
 
   // One call into the page. Paced (a random list pause after the first call of the run) unless
   // the caller paces it itself. After a challenge no further call is made.
@@ -238,10 +326,38 @@ export function createTargetAdapter({
       throw new TargetChallengeError(challenged);
     }
     if (!result.ok) {
-      if (result.error === 'no site keys in the page') throw new TargetSetupError(result.error);
+      if (SETUP_ERRORS.includes(result.error)) throw new TargetSetupError(result.error);
       throw new TargetHttpError(result.status, result.error);
     }
     return result.json;
+  }
+
+  // The pricing store, for the offer grid and the save and unsave calls. Without one the owner has
+  // not picked a store on target.com, and nothing is listed or saved (docs/target-api.md).
+  async function requireStore() {
+    if (storeId === undefined) {
+      const page = await exec(pageReadSession, []);
+      storeId = page && page.ok && page.storeId ? String(page.storeId) : null;
+    }
+    if (!storeId || !/^\d{1,10}$/.test(storeId)) {
+      throw new TargetSetupError('no Target store is picked on target.com; pick one there first');
+    }
+    return storeId;
+  }
+
+  function offerIdOf(offer) {
+    const id = offer && typeof offer.offer_id === 'string' ? offer.offer_id : '';
+    if (!OFFER_ID.test(id)) throw new TargetHttpError(0, 'not a Target offer ID');
+    return id;
+  }
+
+  // One save or unsave, paced by the core. { ok: true } on success; a failure throws a
+  // TargetHttpError, a challenge a TargetChallengeError (and no call is made after it).
+  async function offerCall(offer, method, configPath) {
+    const id = offerIdOf(offer);
+    const store = await requireStore();
+    await call(offerRequest(id, store, method, configPath), { paced: false });
+    return { ok: true };
   }
 
   async function listStream(kind, known, limit) {
@@ -297,8 +413,9 @@ export function createTargetAdapter({
     // { signedIn, storeId }. Signed in when the saved-offers GET answers 200; 401 or 403 is
     // signed out. Never signs in.
     async checkSession() {
+      let json;
       try {
-        await call({
+        json = await call({
           url: `${API_ORIGIN}${SAVED_OFFERS_FALLBACK_PATH}`,
           method: 'GET',
           auth: 'loyalty',
@@ -310,10 +427,13 @@ export function createTargetAdapter({
         }
         throw err;
       }
-      // #43 reads capacity() (user_meta_data total_earned_slots and total_filled_slots) from this
-      // same response; nothing in it is kept here.
+      // Only each saved offer's redeemed_count is kept, for the offer snapshot (listOffers).
+      // capacity() reads the slots again after the offer list, just before the save plan, so
+      // they are current.
+      redeemed = redeemedCountsFrom(json);
       const page = await exec(pageReadSession, []);
-      return { signedIn: true, storeId: page && page.ok && page.storeId ? String(page.storeId) : null };
+      storeId = page && page.ok && page.storeId ? String(page.storeId) : null;
+      return { signedIn: true, storeId };
     },
 
     // Normalized receipt headers, newest first, store and online orders together. The core
@@ -359,15 +479,74 @@ export function createTargetAdapter({
       return normalizeStoreReceipt(json, listed.get(id), { timeZone });
     },
 
-    // Issue #43 (Target saving) builds on the next four. listOffers and clip answer with a
-    // notImplemented error until then; capacity() and unclip(offer) are added with them, and
-    // checkSession's saved-offers response is where capacity() reads its numbers.
+    // The "Coupons to apply" grid, every page (1.2 to 2.2 s apart), as normalized offers: active
+    // ones only, each once. Saved ones are status 'clipped'. Entries that cannot be normalized
+    // are left out and reported through takeWarnings(). Paging stops at the last page, a page
+    // with nothing new, or MAX_OFFER_PAGES. An offer the session check's saved-offers list names
+    // with a redeemed_count carries it (the server's "not used up" rule).
     async listOffers() {
-      throw new NotImplementedError('listOffers');
+      const store = await requireStore();
+      const offers = [];
+      const seen = new Set(); // every raw ID on any page so far, active or not
+      let token = null;
+      for (let page = 1; page <= MAX_OFFER_PAGES; page += 1) {
+        const json = await call({ url: offerGridUrl(store, token), method: 'GET', auth: 'redsky' });
+        const { offers: raw, nextToken } = offerPageFrom(json);
+        let fresh = 0;
+        raw.forEach((entry, index) => {
+          const rawId = entry && (typeof entry.id === 'string' || typeof entry.id === 'number') ? String(entry.id) : null;
+          if (rawId !== null && seen.has(rawId)) return;
+          if (rawId !== null) {
+            seen.add(rawId);
+            fresh += 1;
+          }
+          try {
+            const offer = normalizeTargetOffer(entry, { timeZone });
+            if (offer === null) return;
+            // Uses spent, only for an offer the saved-offers list names; grid-only offers carry none.
+            if (redeemed.has(offer.offer_id)) offer.redeemed_count = redeemed.get(offer.offer_id);
+            offers.push(offer);
+          } catch (err) {
+            if (!(err instanceof NormalizeError)) throw err;
+            warnings.push(`offer ${index + 1} on page ${page}: ${err.message}`);
+          }
+        });
+        // The last page, or a page with nothing new (a token that loops).
+        if (nextToken === null || nextToken === token || fresh === 0) break;
+        token = nextToken;
+      }
+      return offers;
     },
 
-    async clip(_offer) {
-      throw new NotImplementedError('clip');
+    // { slots, filled, saved }: the account's saved-offer cap and slots in use, from
+    // user_meta_data (never a hard-coded 75), and the IDs of every offer saved now, by anyone.
+    // One saved-offers GET, paced like a list call. slots is null when the response gives none.
+    async capacity() {
+      const json = await call({
+        url: `${API_ORIGIN}${SAVED_OFFERS_FALLBACK_PATH}`,
+        method: 'GET',
+        auth: 'loyalty',
+        configPath: SAVED_OFFERS_CONFIG_PATH,
+      });
+      return savedOffersFrom(json);
+    },
+
+    // Save one offer. Called by the core only for an offer in the server's plan `save` list that
+    // is on this store's allowlist and unsaved in this run's offer list.
+    async clip(offer) {
+      return offerCall(offer, 'POST', SAVE_OFFER_CONFIG_PATH);
+    },
+
+    // Unsave one offer. Called by the core only for an ID the server's plan put in `unsave` (the
+    // server only names offers the extension saved itself) that is saved right now. Never for
+    // anything else: a person's own saves stay.
+    async unclip(offer) {
+      return offerCall(offer, 'DELETE', UNSAVE_OFFER_CONFIG_PATH);
+    },
+
+    // The reserve to send with the save plan request, from the owner's setting.
+    reserve(slots, options = {}) {
+      return targetReserve(slots, options.reserveSlots);
     },
   };
 }
@@ -384,5 +563,7 @@ export const target = Object.freeze({
   pacing: TARGET_PACING,
   isChallenge,
   hasAccountId: true, // the account fingerprint (v2 design 5.2)
+  hasCapacity: true, // a saved-offer cap: saving follows the server's save plan (v2 design 5.3)
+  settingsFields: TARGET_SETTINGS_FIELDS,
   createAdapter: (options) => createTargetAdapter(options),
 });

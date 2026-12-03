@@ -10,7 +10,9 @@ CouponSweep
 
   The Target offer-list and save endpoints were first learned from CouponSweep's
   content/target.js. They were then checked against a live account and are documented in
-  docs/target-api.md. No CouponSweep source file is copied verbatim. A file that does copy
+  docs/target-api.md. The save request's method, query, empty body, and headers in
+  extension/vendors/target.js follow that file; the code is this repo's own. No CouponSweep
+  source file is copied verbatim. A file that does copy
   its code must keep CouponSweep's MIT notice at the top and be listed here.
 
   The MIT License, as provided by CouponSweep:

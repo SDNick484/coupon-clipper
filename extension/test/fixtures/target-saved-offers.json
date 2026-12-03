@@ -1,0 +1,28 @@
+[
+  {
+    "guest_id": "SYNTHETIC-GUEST",
+    "offers": [
+      {
+        "offer_id": "800000003",
+        "added": true,
+        "expiry_date": "2026-12-09",
+        "redeemed_count": 1,
+        "redemption_limit": 1,
+        "is_storewide": false,
+        "guest_name": "Alex Sample"
+      },
+      {
+        "offer_id": "800000090",
+        "added": true,
+        "expiry_date": "2026-12-20",
+        "redeemed_count": 0,
+        "redemption_limit": 1,
+        "is_storewide": true
+      }
+    ],
+    "user_meta_data": {
+      "total_earned_slots": 75,
+      "total_filled_slots": 2
+    }
+  }
+]

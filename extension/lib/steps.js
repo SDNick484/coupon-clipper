@@ -16,6 +16,10 @@
 //   ctx.pacing, ctx.clipAllowlist the adapter's (v2 design 5.1)
 //   ctx.sleep, ctx.random         injected, so pacing is testable with a fake clock
 //   ctx.offers                    the normalized offer list, set by the offers step for clip
+//   ctx.offersPushed              true once the server took this run's offer snapshot
+//   ctx.capacity                  { slots, filled } for a store with a saved-offer cap, set by
+//                                 the clip step; it goes in the run record and the popup
+//   ctx.vendorOptions             the store's own settings (lib/settings.js vendorSettings)
 //
 // Nothing here knows a store: what differs between stores comes from the adapter.
 
@@ -28,7 +32,7 @@ import {
   RECEIPTS_BODY_BUDGET_BYTES,
 } from './constants.js';
 import { pause } from './pacing.js';
-import { ServerHttpError, ServerUnreachableError } from './server-client.js';
+import { AccountMismatchError, ServerHttpError, ServerUnreachableError } from './server-client.js';
 import { findVendor } from '../vendors/index.js';
 
 function describe(err) {
@@ -201,8 +205,9 @@ export const offersStep = {
     try {
       offers = await ctx.adapter.listOffers();
     } catch (err) {
-      // A store whose offers are not built yet (Target before #43) has nothing to list or clip:
-      // that is not a failure, so its history runs come out ok.
+      // A store whose offers are not built yet (an adapter whose listOffers() throws a
+      // `notImplemented` error) has nothing to list or clip: that is not a failure, so its
+      // history runs come out ok.
       if (err && err.notImplemented === true) return;
       ctx.fail('offers', `listing offers failed: ${describe(err)}`, { http_status: err.status });
       return;
@@ -223,6 +228,7 @@ export const offersStep = {
     }
     try {
       const result = await ctx.server.postOffers(ctx.vendor, offers);
+      ctx.offersPushed = true;
       // The server ties price-type offers (PD/BASE) to products and records them as price
       // observations (server/coupon_clipper/offer_prices.py), at most once a day per offer, so
       // there is no separate prices request to make. It reports how many it recorded.
@@ -253,6 +259,7 @@ export function clipTargets(offers, allowlist, nowMs) {
   const seen = new Set();
   return (offers || []).filter((offer) => {
     if (!offer || offer.status !== 'unclipped' || !allowed.has(offer.program)) return false;
+    if (offer.auto_applied === true) return false; // applies at checkout on its own (Target)
     if (offer.ends_at && Date.parse(offer.ends_at) <= nowMs) return false;
     if (seen.has(offer.offer_id)) return false;
     seen.add(offer.offer_id);
@@ -283,6 +290,11 @@ export const clipStep = {
   needsServer: false,
   async run(ctx) {
     if (!Array.isArray(ctx.offers)) return; // the offer list failed: nothing to clip
+    // A store with a saved-offer cap (Target) saves by the server's plan instead (v2 design 5.3).
+    if (ctx.adapter && typeof ctx.adapter.capacity === 'function') {
+      await applySavePlan(ctx);
+      return;
+    }
     const pacing = pacingOf(ctx);
     const allowlist = Array.isArray(ctx.clipAllowlist) ? ctx.clipAllowlist : ctx.vendor;
     const targets = clipTargets(ctx.offers, allowlist, ctx.now().getTime());
@@ -334,6 +346,168 @@ export const clipStep = {
     await flush();
   },
 };
+
+// ---- A store with a saved-offer cap: Target (v2 design 5.3) -------------------------------
+
+function errorEvent(offerId, clipped_at, action, err) {
+  const message = String(describe(err) || 'failed').slice(0, MAX_ERROR_MESSAGE);
+  const event = { offer_id: offerId, clipped_at, result: 'error', error: message, action };
+  const http_status = validStatus(err && err.status);
+  if (http_status) event.http_status = http_status;
+  return { event, message, http_status };
+}
+
+// The plan's unsaves the extension will make: IDs in `unsave` that are saved right now and that
+// the same plan does not also name in `save` or `keep`. Nothing outside `unsave` is ever
+// unsaved, so a person's own saves (which the server never puts there) stay.
+export function unsaveTargets(plan, savedIds) {
+  const saved = new Set(savedIds);
+  const wanted = new Set([...plan.save, ...plan.keep]);
+  return [...new Set(plan.unsave)].filter((id) => saved.has(id) && !wanted.has(id));
+}
+
+// The plan's saves the extension will make, best first as the plan orders them: IDs in `save`
+// that this run's offer list has as an unsaved, current offer on the store's allowlist (and not
+// auto_applied), not saved right now, and not also in `unsave`.
+export function saveTargets(plan, offers, allowlist, savedIds, nowMs) {
+  const eligible = new Map(clipTargets(offers, allowlist, nowMs).map((offer) => [offer.offer_id, offer]));
+  const saved = new Set(savedIds);
+  const dropping = new Set(plan.unsave);
+  return [...new Set(plan.save)].filter((id) => eligible.has(id) && !saved.has(id) && !dropping.has(id)).map((id) => eligible.get(id));
+}
+
+// Push the snapshot (the offers step did), read the capacity, ask the server for the plan,
+// unsave then save, and stop when full (v2 design 5.3):
+//   - The server unreachable, the snapshot not pushed, or the plan refused: nothing is saved or
+//     unsaved at this store this run. Without the server there is no ranking.
+//   - Unsave only what unsaveTargets allows, each one a clip event with action 'unclip'.
+//   - Save at most (slots - reserve - filled) plus the unsaves that worked, and never past the
+//     cap: the reserve is kept free here too, whatever the plan says.
+//   - Pacing as the clip step: the vendor's pause before each call, events sent every
+//     clipBatchSize calls. A challenge stops the run at once; 5 failures in a row end saving.
+async function applySavePlan(ctx) {
+  const name = ctx.vendorName || ctx.vendor;
+  let capacity;
+  try {
+    capacity = await ctx.adapter.capacity();
+  } catch (err) {
+    ctx.fail('clip', `reading saved offers failed: ${describe(err)}`, { http_status: err.status });
+    if (isChallengeError(err)) ctx.stop('challenge');
+    return;
+  }
+  if (!capacity || !Number.isInteger(capacity.slots) || !Number.isInteger(capacity.filled) || !Array.isArray(capacity.saved)) {
+    ctx.fail('clip', `${name} gave no saved-offer slot count, so nothing was saved`);
+    return;
+  }
+  const { slots } = capacity;
+  ctx.capacity = { slots, filled: capacity.filled };
+  if (ctx.serverDown) {
+    ctx.addError('clip', `the server is unreachable, so nothing was saved at ${name} this run (saving follows the server's plan)`);
+    return;
+  }
+  if (!ctx.offersPushed) {
+    ctx.addError('clip', `the offer snapshot did not reach the server, so nothing was saved at ${name} this run`);
+    return;
+  }
+  const reserve = typeof ctx.adapter.reserve === 'function' ? ctx.adapter.reserve(slots, ctx.vendorOptions || {}) : 0;
+  let plan;
+  try {
+    plan = await ctx.server.savePlan(ctx.vendor, { slots, reserve, saved: capacity.saved });
+  } catch (err) {
+    if (err instanceof ServerUnreachableError) {
+      ctx.markServerDown(err);
+      ctx.addError('clip', `the server is unreachable, so nothing was saved at ${name} this run (saving follows the server's plan)`);
+      return;
+    }
+    if (err instanceof AccountMismatchError) throw err;
+    ctx.fail('server', `save plan refused, so nothing was saved at ${name}: ${describe(err)}`, { http_status: err.status });
+    return;
+  }
+
+  const allowlist = Array.isArray(ctx.clipAllowlist) ? ctx.clipAllowlist : ctx.vendor;
+  const drops = unsaveTargets(plan, capacity.saved);
+  const adds = saveTargets(plan, ctx.offers, allowlist, capacity.saved, ctx.now().getTime());
+  const pacing = pacingOf(ctx);
+  let pending = [];
+  let made = 0; // calls into the store, for the batch pause
+  let consecutive = 0;
+  let unsaved = 0;
+  let saved = 0;
+  let stop = false;
+  const flush = async () => {
+    if (pending.length === 0) return;
+    const events = pending;
+    pending = [];
+    await ctx.emitClipEvents(events);
+  };
+  const before = async () => {
+    if (made > 0 && made % pacing.clipBatchSize === 0) {
+      await flush();
+      if (ctx.stopped) return false; // the server refused this store's events (account_mismatch)
+      await pause(ctx, pacing.clipBatchPauseMs);
+    }
+    await pause(ctx, pacing.clipPauseMs);
+    made += 1;
+    return true;
+  };
+  // A failed save or unsave: recorded, and the stop rules applied. Returns true to stop.
+  const failed = (offerId, action, err) => {
+    const { event, message, http_status } = errorEvent(offerId, ctx.now().toISOString(), action, err);
+    pending.push(event);
+    consecutive += 1;
+    ctx.counts.clip_failures += 1;
+    const verb = action === 'unclip' ? 'unsave' : 'save';
+    ctx.addError('clip', `${verb} offer ${offerId}: ${message}`, { http_status, offer_id: offerId });
+    if (isChallengeError(err)) {
+      ctx.fail('clip', `stopped saving at ${name}: the page needs attention (a challenge is never answered)`);
+      ctx.stop('challenge');
+      return true;
+    }
+    if (consecutive >= pacing.consecutiveFailureStop) {
+      ctx.addError('clip', `stopped saving after ${pacing.consecutiveFailureStop} failures in a row`);
+      return true;
+    }
+    return false;
+  };
+
+  for (const id of drops) {
+    if (!(await before())) return;
+    try {
+      await ctx.adapter.unclip({ offer_id: id });
+      consecutive = 0;
+      unsaved += 1;
+      ctx.capacity.filled = Math.max(0, ctx.capacity.filled - 1);
+      pending.push({ offer_id: id, clipped_at: ctx.now().toISOString(), result: 'ok', action: 'unclip' });
+    } catch (err) {
+      if (failed(id, 'unclip', err)) {
+        stop = true;
+        break;
+      }
+    }
+  }
+
+  // Room for saves: the free slots above the reserve, plus every slot an unsave freed (a swap).
+  const budget = Math.max(0, slots - reserve - capacity.filled) + unsaved;
+  for (const offer of adds) {
+    if (stop) break;
+    if (saved >= budget || ctx.capacity.filled >= slots) {
+      ctx.addError('clip', `${name}'s saved offers are full (${ctx.capacity.filled} of ${slots}, ${reserve} kept free); ${adds.length - saved} planned save(s) left for later`);
+      break;
+    }
+    if (!(await before())) return;
+    try {
+      await ctx.adapter.clip(offer);
+      consecutive = 0;
+      saved += 1;
+      ctx.counts.offers_clipped += 1;
+      ctx.capacity.filled += 1;
+      pending.push({ offer_id: offer.offer_id, clipped_at: ctx.now().toISOString(), result: 'ok', action: 'clip' });
+    } catch (err) {
+      if (failed(offer.offer_id, 'clip', err)) break;
+    }
+  }
+  await flush();
+}
 
 // Prices (design 5.4 step 5): there is no separate step. getPrices (a store price lookup) is a
 // stub because no working lookup exists, and the price-type offers in the snapshot are turned

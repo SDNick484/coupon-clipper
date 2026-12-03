@@ -1,17 +1,27 @@
-// Target's order history normalizers. All data is synthetic (fixtures/target-*.json).
+// Target's order history, offer grid, and saved-offer normalizers. All data is synthetic
+// (fixtures/target-*.json).
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   NormalizeError,
+  PROGRAM_BONUS,
+  PROGRAM_COUPON,
+  PROGRAM_OTHER,
   decodeEntities,
+  endOfDayIso,
   guestIdFrom,
+  minPurchaseCents,
   normalizeLine,
   normalizeOnlineOrder,
   normalizeOrderHeader,
   normalizeStoreReceipt,
+  normalizeTargetOffer,
+  offerPageFrom,
   orderListFrom,
   parsePlacedDate,
+  redeemedCountsFrom,
+  savedOffersFrom,
 } from '../vendors/target-normalize.js';
 import { fixture } from './helpers.js';
 
@@ -173,4 +183,106 @@ test('the guest ID is found wherever the response puts it, within a short bound,
   assert.equal(guestIdFrom({ guest_id: 5 }), null);
   assert.equal(guestIdFrom(null), null);
   assert.equal(guestIdFrom(fixture('target-order-history-online.json')), null);
+});
+
+// ---- Offers and the saved list -------------------------------------------------------
+
+function gridOffers() {
+  return [...offerPageFrom(fixture('target-offer-grid-page1.json')).offers, ...offerPageFrom(fixture('target-offer-grid-page2.json')).offers];
+}
+
+test('an offer becomes the server shape: program from "Coupon:" or "Bonus:", value text, spend threshold, limits', () => {
+  const offers = gridOffers().map((raw) => normalizeTargetOffer(raw, LA));
+  assert.deepEqual(offers[0], {
+    offer_id: '800000001',
+    program: PROGRAM_COUPON,
+    status: 'unclipped',
+    name: '$3 off',
+    description: 'Save $3.00 ONE Example Brand cereal 12 oz',
+    value_text: '$3 off',
+    ends_at: '2026-12-10T07:59:59.000Z',
+    auto_applied: false,
+    redemption_limit: 1,
+  });
+  assert.equal(offers[1].program, PROGRAM_BONUS);
+  assert.equal(offers[1].min_purchase_cents, 5000, '"when you spend $50"');
+  assert.equal(offers[2].status, 'clipped', 'added is saved');
+  assert.equal(offers[3].auto_applied, true);
+  assert.equal(offers[4], null, 'an offer that is not active is left out');
+  assert.equal(offers[5].program, PROGRAM_OTHER, 'neither "Coupon:" nor "Bonus:": never saved');
+  assert.equal(offers[6].is_storewide, false);
+  assert.equal(offers[6].redemption_limit, 2);
+  assert.equal(offers[6].description, '30% off ONE Example Brand lamp & shade');
+  // Only named fields: no URL, tactic, personalization, or anything else.
+  for (const offer of offers.filter(Boolean)) {
+    for (const key of Object.keys(offer)) {
+      assert.ok(['offer_id', 'program', 'status', 'name', 'description', 'value_text', 'min_purchase_cents', 'ends_at',
+        'is_storewide', 'auto_applied', 'redemption_limit'].includes(key), key);
+    }
+  }
+});
+
+test('an offer with no usable ID is refused; odd values are dropped, not guessed', () => {
+  assert.throws(() => normalizeTargetOffer({ offer_status: 'active' }), NormalizeError);
+  assert.throws(() => normalizeTargetOffer({ id: 'bad id!', offer_status: 'active' }), NormalizeError);
+  assert.throws(() => normalizeTargetOffer('nope'), NormalizeError);
+  const odd = normalizeTargetOffer({
+    id: 800000010,
+    offer_status: 'ACTIVE',
+    redemption_limit: -1,
+    auto_applied: 'yes',
+    expiration_date: 'soon',
+    expiration_time: 1765353599,
+  });
+  assert.deepEqual(odd, { offer_id: '800000010', program: PROGRAM_OTHER, status: 'unclipped', ends_at: '2025-12-10T07:59:59.000Z' });
+});
+
+test('the spend threshold and the end of the offer day', () => {
+  assert.equal(minPurchaseCents({ offer_description: '$10 off when you spend $40 or more on toys' }), 4000);
+  assert.equal(minPurchaseCents({ value: 'Spend at least $1,000.50' }), 100050);
+  assert.equal(minPurchaseCents({ offer_description: 'Save $3.00 ONE Example Brand cereal' }), null);
+  assert.equal(endOfDayIso('2026-12-09', 'America/Los_Angeles'), '2026-12-10T07:59:59.000Z');
+  assert.equal(endOfDayIso('2026-07-09', 'America/Los_Angeles'), '2026-07-10T06:59:59.000Z');
+  assert.equal(endOfDayIso('2026-12-09', 'UTC'), '2026-12-09T23:59:59.000Z');
+  assert.equal(endOfDayIso('2026-02-30', 'UTC'), null);
+  assert.equal(endOfDayIso(20261209, 'UTC'), null);
+});
+
+test('an offer grid page: the circle offers, the next token, and nothing else', () => {
+  const first = offerPageFrom(fixture('target-offer-grid-page1.json'));
+  assert.equal(first.offers.length, 4);
+  assert.equal(first.nextToken, 'synthetic-token-2');
+  assert.equal(first.total, 7);
+  assert.equal(offerPageFrom(fixture('target-offer-grid-page2.json')).nextToken, null);
+  assert.throws(() => offerPageFrom({ data: {} }), NormalizeError);
+  assert.throws(() => offerPageFrom(null), NormalizeError);
+});
+
+test('the saved list: the cap from user_meta_data, slots in use, and saved IDs only', () => {
+  const saved = savedOffersFrom(fixture('target-saved-offers.json'));
+  assert.deepEqual(saved, { slots: 75, filled: 2, saved: ['800000003', '800000090'] });
+  assert.doesNotMatch(JSON.stringify(saved), /SYNTHETIC-GUEST|Alex Sample/);
+  // The cap is the account's own number, never a default of 75.
+  assert.deepEqual(savedOffersFrom([{ offers: [], user_meta_data: { total_earned_slots: 40, total_filled_slots: 0 } }]), {
+    slots: 40,
+    filled: 0,
+    saved: [],
+  });
+  // No cap in the response is null; no filled count is the number saved; unsaved entries and bad IDs are skipped.
+  assert.deepEqual(
+    savedOffersFrom([{ offers: [{ offer_id: '1' }, { offer_id: '2', added: false }, { offer_id: 'bad id' }, { offer_id: '1' }] }]),
+    { slots: null, filled: 1, saved: ['1'] },
+  );
+  assert.throws(() => savedOffersFrom([]), NormalizeError);
+  assert.throws(() => savedOffersFrom('x'), NormalizeError);
+});
+
+test('redeemed counts: offer ID to uses spent, only for listed offers with a usable count', () => {
+  const counts = redeemedCountsFrom(fixture('target-saved-offers.json'));
+  assert.deepEqual([...counts], [['800000003', 1], ['800000090', 0]]);
+  assert.deepEqual(
+    [...redeemedCountsFrom([{ offers: [{ offer_id: '1', redeemed_count: -1 }, { offer_id: '2', redeemed_count: '3' }, { offer_id: '3' }, { offer_id: 'bad id', redeemed_count: 1 }] }])],
+    [['2', 3]],
+  );
+  for (const odd of [null, [], 'x', [{}], [{ offers: 'no' }]]) assert.equal(redeemedCountsFrom(odd).size, 0);
 });

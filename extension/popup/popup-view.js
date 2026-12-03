@@ -1,7 +1,8 @@
 // What the popup shows (design 5.5, v2 design 5.6), as plain data: popup.js renders it. Built
 // from the vendor registry, so a new store gets its row with no change here: one row per
 // enabled store with its signed-in state, last run, counts, last errors, and anything that
-// needs the owner, plus the server and the offline queue, which all stores share.
+// needs the owner, plus the server and the offline queue, which all stores share. A store whose
+// runs report saved-offer slots (Target, v2 design 5.6) also shows slots filled and total.
 
 import { siteName } from '../lib/session-tab.js';
 import { vendorSettings } from '../lib/settings.js';
@@ -43,6 +44,10 @@ function vendorRow(vendor, settings, s, when) {
   facts.push(fact('Offers seen', counts ? String(counts.offers_seen) : '0'));
   facts.push(fact('Clipped', counts ? `${counts.offers_clipped} ${scope} (${s.totals.offers_clipped} total)` : '0'));
   if (counts && counts.clip_failures > 0) facts.push(fact('Clip failures', `${counts.clip_failures} ${scope}`, true));
+  if (view.capacity) {
+    const { slots, filled } = view.capacity;
+    facts.push(fact('Saved slots', `${filled} of ${slots} filled`, filled >= slots));
+  }
   if (s.lastRun) facts.push(fact('Last run', `${s.lastRun.status}, ${when(s.lastRun.endedAt)}`));
 
   return {

@@ -5,6 +5,7 @@ import {
   ServerHttpError,
   ServerUnreachableError,
   createServerClient,
+  parseSavePlan,
 } from '../lib/server-client.js';
 
 function respond(status, body, extra = {}) {
@@ -112,4 +113,33 @@ test('validation refusals surface the status and body', async () => {
     assert.equal(err.body.error, 'invalid request');
     return true;
   });
+});
+
+test('the save plan is a JSON post with the fingerprint, and its answer is checked', async () => {
+  const fingerprint = 'ab'.repeat(32);
+  const { api, calls } = client(() => respond(200, { save: ['1', '2', '2'], unsave: ['3'], keep: [] }));
+  const plan = await api.withFingerprint(fingerprint).savePlan('target', { slots: 75, reserve: 8, saved: ['3', '4'] });
+  assert.deepEqual(plan, { save: ['1', '2'], unsave: ['3'], keep: [] });
+  assert.equal(calls[0].url, 'https://app.example.com/api/v1/save-plan');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.headers['X-Account-Fingerprint'], fingerprint);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { vendor: 'target', slots: 75, reserve: 8, saved: ['3', '4'] });
+});
+
+test('a malformed save plan is refused whole, so nothing in it is acted on', async () => {
+  for (const body of [
+    null,
+    [],
+    { save: [], unsave: [] },
+    { save: [], unsave: ['ok', 7], keep: [] },
+    { save: [], unsave: ['../x'], keep: [] },
+    { save: 'a', unsave: [], keep: [] },
+    { save: [], unsave: Array.from({ length: 5001 }, (_, i) => String(i)), keep: [] },
+  ]) {
+    assert.throws(() => parseSavePlan(body), (err) => err instanceof ServerHttpError && /malformed save plan/.test(err.message), JSON.stringify(body)?.slice(0, 40));
+  }
+  const { api } = client(() => respond(200, { save: [], unsave: ['x y'], keep: [] }));
+  await assert.rejects(api.savePlan('target', { slots: 75, reserve: 8, saved: [] }), /malformed save plan/);
+  const missing = client(() => respond(404, { error: 'not found' }));
+  await assert.rejects(missing.api.savePlan('target', { slots: 75, reserve: 8, saved: [] }), (err) => err.status === 404);
 });

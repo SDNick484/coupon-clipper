@@ -1,8 +1,12 @@
 // Options: server URL, optional Access service token, machine label, enabled toggle, and per
-// store (v2 design 5.2) an enable switch and an account label. Stored in chrome.storage.local
-// only (see store.js).
+// store (v2 design 5.2) an enable switch, an account label, and the store's own settings fields
+// from its registry entry (`settingsFields`, for example Target's reserve slots, v2 design 5.6).
+// Stored in chrome.storage.local only (see store.js).
+//
+// A settings field is { key, label, hint, min, max, default }: a whole number from min to max.
 
 import { ACCOUNT_LABEL_MAX, MACHINE_PATTERN } from './constants.js';
+import { VENDORS } from '../vendors/index.js';
 
 export const SETTINGS_KEY = 'settings';
 
@@ -12,8 +16,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   accessClientSecret: '',
   machine: '',
   enabled: true,
-  // { [vendor id]: { enabled, accountLabel } }. A store with no entry takes its defaults
-  // (vendorSettings below).
+  // { [vendor id]: { enabled, accountLabel, ...its settings fields } }. A store with no entry
+  // takes its defaults (vendorSettings below).
   vendors: Object.freeze({}),
 });
 
@@ -71,25 +75,47 @@ export function validateAccountLabel(label) {
   return { ok: true, value: text };
 }
 
+function settingsFieldsOf(vendor) {
+  return vendor && Array.isArray(vendor.settingsFields) ? vendor.settingsFields : [];
+}
+
+// A settings field's value: a whole number from min to max (a string of digits is accepted).
+// Returns { ok: true, value } with the field's default for an empty value, or { ok: false, error }.
+export function validateSettingsField(field, input) {
+  const text = typeof input === 'string' ? input.trim() : input;
+  if (text === undefined || text === null || text === '') return { ok: true, value: field.default };
+  const number = typeof text === 'string' && /^\d{1,9}$/.test(text) ? Number(text) : text;
+  if (!Number.isInteger(number) || number < field.min || number > field.max) {
+    return { ok: false, error: `${field.label}: use a whole number from ${field.min} to ${field.max}` };
+  }
+  return { ok: true, value: number };
+}
+
 // One store's settings, with its defaults: a store is enabled only when the owner turned it on,
-// except a store whose registry entry says enabledByDefault (Safeway, as in v1).
+// except a store whose registry entry says enabledByDefault (Safeway, as in v1). A store's own
+// settings fields take their default when unset or out of range.
 export function vendorSettings(settings, vendor) {
   const saved = settings && settings.vendors && typeof settings.vendors === 'object' ? settings.vendors[vendor.id] : null;
   const entry = saved && typeof saved === 'object' ? saved : {};
   const label = validateAccountLabel(entry.accountLabel);
-  return {
+  const out = {
     enabled: typeof entry.enabled === 'boolean' ? entry.enabled : vendor.enabledByDefault === true,
     accountLabel: label.ok ? label.value : '',
   };
+  for (const field of settingsFieldsOf(vendor)) {
+    const value = validateSettingsField(field, entry[field.key]);
+    out[field.key] = value.ok ? value.value : field.default;
+  }
+  return out;
 }
 
 export function enabledVendors(settings, vendors) {
   return vendors.filter((vendor) => vendorSettings(settings, vendor).enabled);
 }
 
-// input.vendors: { [id]: { enabled, accountLabel } }. Errors for a store's label are keyed
-// `vendor:<id>`.
-export function validateSettings(input) {
+// input.vendors: { [id]: { enabled, accountLabel, ...its settings fields } }. Errors for a store's
+// label or its fields are keyed `vendor:<id>`. vendors: the registry, for each store's fields.
+export function validateSettings(input, registry = VENDORS) {
   const errors = {};
   const url = normalizeServerUrl(input.serverUrl);
   if (!url.ok) errors.serverUrl = url.error;
@@ -104,8 +130,15 @@ export function validateSettings(input) {
   for (const [id, entry] of Object.entries(input.vendors || {})) {
     if (!VENDOR_ID.test(id) || !entry || typeof entry !== 'object') continue;
     const label = validateAccountLabel(entry.accountLabel);
-    if (!label.ok) errors[`vendor:${id}`] = label.error;
-    vendors[id] = { enabled: entry.enabled === true, accountLabel: label.ok ? label.value : '' };
+    const problems = label.ok ? [] : [label.error];
+    const out = { enabled: entry.enabled === true, accountLabel: label.ok ? label.value : '' };
+    for (const field of settingsFieldsOf(registry.find((vendor) => vendor.id === id))) {
+      const value = validateSettingsField(field, entry[field.key]);
+      if (value.ok) out[field.key] = value.value;
+      else problems.push(value.error);
+    }
+    if (problems.length > 0) errors[`vendor:${id}`] = problems.join('. ');
+    vendors[id] = out;
   }
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return {
