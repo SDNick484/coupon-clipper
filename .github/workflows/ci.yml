@@ -14,20 +14,25 @@ concurrency:
 
 jobs:
   server:
-    name: Server gate
+    name: Server gate (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 is the development version; 3.14 is what the app host's Alpine ships.
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
-      # The same commands as the verification gate in CLAUDE.md.
+      # The same commands as the verification gate in CLAUDE.md. `python` is the matrix version.
       - name: Install
         run: |
-          python3.12 -m venv .venv
+          python -m venv .venv
           .venv/bin/pip install -e "server[dev]"
 
       - name: Lint
@@ -56,20 +61,24 @@ jobs:
         run: node --test 'extension/**/*.test.js'
 
   mcp:
-    name: MCP sidecar gate
+    name: MCP sidecar gate (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
-      # The same commands as the verification gate in CLAUDE.md.
+      # The same commands as the verification gate in CLAUDE.md. `python` is the matrix version.
       - name: Install
         run: |
-          python3.12 -m venv .venv
+          python -m venv .venv
           .venv/bin/pip install -e "mcp[dev]"
 
       - name: Lint
@@ -81,8 +90,9 @@ jobs:
       - name: Test
         run: .venv/bin/python -m pytest mcp
 
-      # The shared copies must match the commit mcp/shared.lock pins.
+      # The shared copies must match the commit mcp/shared.lock pins. Checked once, on 3.12.
       - name: Synced copies match shared.lock
+        if: matrix.python == '3.12'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: .venv/bin/python mcp/scripts/sync_shared.py --check
@@ -99,13 +109,19 @@ jobs:
         run: sh deploy/test-installer.sh
 
   installer-alpine:
-    name: Installer in Alpine
+    name: Installer in ${{ matrix.image }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # alpine:3.22 ships Python 3.12. alpine:3.24 ships Python 3.14, the release the app host
+        # runs. Both are pinned so a new Alpine release never changes CI on its own.
+        image: ["alpine:3.22", "alpine:3.24"]
     steps:
       - uses: actions/checkout@v4
 
       # Installs, edits the config, installs again, and checks the second run kept every value
       # and the data, for the server and the MCP sidecar. See deploy/rehearse-in-alpine.sh.
       - name: Rehearse install and upgrade
-        run: docker run --rm -v "$PWD:/src:ro" alpine:3.22 sh /src/deploy/rehearse-in-alpine.sh
+        run: docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" sh /src/deploy/rehearse-in-alpine.sh

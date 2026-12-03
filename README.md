@@ -29,7 +29,7 @@ price observations), and the MCP sidecar are here. A store price lookup is not: 
 ## Layout
 
 ```
-server/                     Flask app, Python 3.12, package coupon_clipper
+server/                     Flask app, Python 3.12 or 3.14, package coupon_clipper
   coupon_clipper/
     app.py                  app factory; registers one blueprint per area
     auth.py                 LAN versus Cloudflare Access rule, applied to every request
@@ -49,7 +49,7 @@ extension/                  Chrome extension, Manifest V3, plain JavaScript modu
   vendors/safeway.js        the Safeway adapter (session, receipts, offers, clip; prices are a stub)
   popup/, options/          status popup and settings page
   test/                     node:test suites and synthetic fixtures
-mcp/                        read-only MCP sidecar, Python 3.12, package coupon_clipper_mcp
+mcp/                        read-only MCP sidecar, Python 3.12 or 3.14, package coupon_clipper_mcp
   src/coupon_clipper_mcp/
     server.py               the four read tools and build_server
     client.py               GET-only JSON client for the server's HTTP API
@@ -69,7 +69,8 @@ docs/mcp-setup.md           the sidecar: tools, settings, tunnel route, Access, 
 
 ## Running the gate
 
-From the repo root, with Python 3.12:
+Both Python 3.12 and 3.14 are supported, and CI runs the server and MCP sidecar gates on each.
+From the repo root, with Python 3.12 (use `python3.14` for 3.14, with its own `.venv`):
 
 ```sh
 python3.12 -m venv .venv
