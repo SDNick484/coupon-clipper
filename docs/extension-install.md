@@ -233,6 +233,10 @@ reading the session, which is a code change.
   stops that store's run with a message saying so, and the next run starts clean. So it is
   recoverable, but the first live Target run failed exactly this way when its tab was closed
   midway.
+- Chrome refuses to open, move, or close any tab while you are dragging one (`Tabs cannot be
+  edited right now (user may be dragging a tab)`). A run that starts or ends during a drag waits
+  for it, asking again every half second for about 20 seconds, before it gives up with that
+  message under a `session` step.
 - **Target's first runs are a backfill.** The captured account had 112 store and 52 online
   orders. The extension fetches at most 40 receipt details per run, newest first, so the
   history arrives over several runs (**Run now** speeds it up). Saving starts in the same run

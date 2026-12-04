@@ -13,7 +13,7 @@
 // Safeway's session page is the coupons page, because that page's own offer call is where the
 // extension sees the site's fixed request headers (lib/site-headers.js).
 
-import { SESSION_SETTLE_MS, TAB_LOAD_TIMEOUT_MS } from './constants.js';
+import { SESSION_SETTLE_MS, TAB_EDIT_ATTEMPTS, TAB_EDIT_RETRY_MS, TAB_LOAD_TIMEOUT_MS } from './constants.js';
 import { SAFEWAY_ORIGIN, SAFEWAY_SESSION_URL } from '../vendors/safeway-site.js';
 
 // "safeway.com" for https://www.safeway.com: how messages name a store's site.
@@ -67,13 +67,29 @@ function onSessionPage(tab, sessionUrl) {
   }
 }
 
+// While the owner drags a tab, Chrome refuses every tab strip edit (tabs.create, update, remove)
+// with "Tabs cannot be edited right now (user may be dragging a tab)". The refused call did
+// nothing, so it is safe to wait for the drag to end and ask again. Any other error, and a tab
+// strip still busy after TAB_EDIT_ATTEMPTS tries, is thrown.
+async function editTabs(wait, edit) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await edit();
+    } catch (err) {
+      const busy = /Tabs cannot be edited right now/i.test(String(err && err.message));
+      if (!busy || attempt >= TAB_EDIT_ATTEMPTS) throw err;
+      await wait(TAB_EDIT_RETRY_MS);
+    }
+  }
+}
+
 // Reloads a reused tab, or sends it to the session page if it is on another page, and waits for
 // it to finish loading. Never activates the tab or touches its window.
-async function refreshExistingTab(chromeApi, tab, { sessionUrl, site, loadTimeoutMs }) {
+async function refreshExistingTab(chromeApi, tab, { sessionUrl, site, loadTimeoutMs, wait }) {
   const loaded = waitForLoad(chromeApi, tab.id, loadTimeoutMs, site, { fresh: true });
   try {
     if (onSessionPage(tab, sessionUrl)) await chromeApi.tabs.reload(tab.id);
-    else await chromeApi.tabs.update(tab.id, { url: sessionUrl, active: false });
+    else await editTabs(wait, () => chromeApi.tabs.update(tab.id, { url: sessionUrl, active: false }));
   } catch (err) {
     loaded.cancel();
     throw err;
@@ -99,12 +115,12 @@ export async function withVendorTab(
   let tab = usable.find((t) => onSessionPage(t, sessionUrl)) || usable[0] || existing[0];
   let opened = false;
   if (!tab) {
-    tab = await chromeApi.tabs.create({ url: sessionUrl, active: false });
+    tab = await editTabs(wait, () => chromeApi.tabs.create({ url: sessionUrl, active: false }));
     opened = true;
     await waitForLoad(chromeApi, tab.id, loadTimeoutMs, site);
     await wait(settleMs);
   } else {
-    await refreshExistingTab(chromeApi, tab, { sessionUrl, site, loadTimeoutMs });
+    await refreshExistingTab(chromeApi, tab, { sessionUrl, site, loadTimeoutMs, wait });
     await wait(settleMs);
   }
   // A run can last minutes (Target's backfill), and the tab can go away under it: Chrome swaps a
@@ -130,7 +146,7 @@ export async function withVendorTab(
   const reopen = async () => {
     if (reopened) throw new Error(`the ${site} tab was closed during the run, twice; the run stopped`);
     reopened = true;
-    const fresh = await chromeApi.tabs.create({ url: sessionUrl, active: false });
+    const fresh = await editTabs(wait, () => chromeApi.tabs.create({ url: sessionUrl, active: false }));
     tabId = fresh.id;
     gone = false;
     opened = true; // the run's own tab now, so it is closed at the end
@@ -171,7 +187,7 @@ export async function withVendorTab(
     chromeApi.tabs.onRemoved?.removeListener(onRemoved);
     if (opened) {
       try {
-        await chromeApi.tabs.remove(tabId);
+        await editTabs(wait, () => chromeApi.tabs.remove(tabId));
       } catch {
         // The owner closed it already.
       }

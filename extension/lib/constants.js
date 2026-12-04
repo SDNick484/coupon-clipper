@@ -53,6 +53,10 @@ export { SAFEWAY_ORIGIN, SAFEWAY_SESSION_URL };
 export const SITE_HEADERS_WAIT_MS = 15000;
 export const SESSION_SETTLE_MS = 4000; // let the page's own session refresh finish
 export const TAB_LOAD_TIMEOUT_MS = 45000;
+// Chrome refuses tab edits while the owner drags a tab: ask again this often, this many times
+// (about 20 seconds in all).
+export const TAB_EDIT_RETRY_MS = 500;
+export const TAB_EDIT_ATTEMPTS = 40;
 
 export const SERVER_TIMEOUT_MS = 15000;
 export const SERVER_LEASE_TIMEOUT_MS = 8000;
