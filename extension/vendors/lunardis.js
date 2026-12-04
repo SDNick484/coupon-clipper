@@ -21,7 +21,8 @@
 // modal on the page or a 401 stops this store only.
 //
 // Captured on the real site (docs/appcard-api.md): the offer, clip, receipt-list, and receipt
-// paths, the response shapes, and where the page keeps each value (see pageAppCard). UNVERIFIED:
+// paths, the response shapes, and where the page keeps each value (see pageAppCard). The activate
+// answers 200 with no JSON, labelled text/html (first live run). UNVERIFIED:
 // how long the session lasts (scheduled runs will measure it), the sign-in modal check, and the
 // answer to a repeated activate.
 
@@ -130,7 +131,8 @@ export function isChallenge(response) {
 //   branch_id    the page's own request URLs
 //   customer ID  the page's own request URLs, /baseapi/1.0/customers/<customerId>/...
 //
-// Returns { ok, ... }. For a fetch: { ok, status, json, html, message, error }. The body of a
+// Returns { ok, ... }. For a fetch: { ok, status, json, html, message, error }. `html` is true
+// when the answer is an HTML document where JSON was expected (a sign-in page). The body of a
 // failed call is never returned, only a short message with long digit runs masked.
 export async function pageAppCard(req) {
   try {
@@ -277,7 +279,9 @@ export async function pageAppCard(req) {
       ok: response.ok,
       status: response.status,
       json: response.ok ? json : null,
-      html: json === null && /text\/html/i.test(type),
+      // An HTML page, not just an HTML label: the activate's own 200 is labelled text/html and
+      // carries no JSON, and it is a success.
+      html: json === null && /text\/html/i.test(type) && /^\s*<(?:!doctype|html)\b/i.test(text),
       message,
     };
   } catch {
