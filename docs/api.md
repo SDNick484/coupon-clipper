@@ -473,6 +473,21 @@ never a name or phone number), and Target's `capacity_slots` and `capacity_fille
 slots in total and in use, 0 to 1,000,000). Each error has a `step` (`session`, `receipts`, `offers`, `clip`, `prices`, or
 `server`) and a `message`, and optionally `http_status`, `offer_id`, and `at`.
 
+What a run's `status` means for the stores:
+
+- `ok` and `clip_errors` are good runs (they move the store's freshness); `signed_out` means the
+  store's session is gone; `failed` is everything else, including a bot check (Target's HTTP 435
+  or `px-captcha` page, or a Safeway challenge page).
+- **A wrong account sends no run record.** The lease is refused with `account_mismatch` (see
+  [Account fingerprint](#account-fingerprint)), so the store has no new run until a person
+  signs in to the right account or re-pins it.
+- **A `session` error does not make a run fail.** When a store's tab is closed or replaced
+  mid-run, the run follows it or opens its own tab once, and records one `session` error such as
+  `the target.com tab was closed during the run, so the run opened its own in the background and
+  carried on` with the status still `ok`. A second loss stops the run, which is then `failed`.
+- One record per store per run: when one extension pass runs several stores, each store sends
+  its own record with its own lease and `vendor`.
+
 A new record is 201 `{"run_id": 7, "duplicate": false}`; the same machine and start time
 again is 200 `{"run_id": 7, "duplicate": true}` and changes nothing.
 
@@ -595,6 +610,10 @@ product is one deal with the combined savings. Whole-order and spend-over-time o
   worth at least that much, `savings_pct` and `usual_price_cents` are null and the deal is scored
   on its dollars alone.
 - `clipped` is true when every offer in the deal is clipped.
+- **History is per store.** A Target or Lunardi's deal scores against that store's own history.
+  The cross-store brand tier (a brand bought at any store counts) and the search of an offer's
+  description for its brand apply to the Target save plan only; the read routes do not use them
+  yet, so a deal's `tier` for `vendor=target` can be lower than the save plan's ranking implies.
 - `score` is `100 * value * frequency * tier`: value is the larger of `savings_pct / 0.25` and
   `savings_cents / 300` (capped at 3), frequency is `0.4 + 0.6 * min(1, times_bought / 6)`, and
   tier is 1.0, 0.6, or 0.3. See `server/coupon_clipper/scoring.py`.

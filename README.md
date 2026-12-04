@@ -1,29 +1,47 @@
 # coupon-clipper
 
-Clips every Safeway digital coupon on your account ahead of a trip, keeps your purchase history
-past Safeway's 12-month window, and ranks this week's deals against what your household
-actually buys. A Chrome extension does the clipping inside your own signed-in Safeway session
-and pushes what it sees to a small Flask and SQLite server, and a read-only MCP sidecar lets
-Claude answer "anything good this week?"
+Clips the digital coupons at the stores your household shops, keeps your purchase history past
+each store's own window, and ranks this week's deals against what your household actually
+buys. A Chrome extension works inside your own signed-in sessions and pushes what it sees to a
+small Flask and SQLite server, and a read-only MCP sidecar lets Claude answer "anything good
+this week?"
 
-The design is in
-[`docs/superpowers/specs/2026-12-02-coupon-clipper-design.md`](docs/superpowers/specs/2026-12-02-coupon-clipper-design.md).
-What's known about Safeway's private web API is in [`docs/safeway-api.md`](docs/safeway-api.md).
+## Stores
 
-Status: v1 is built and not yet run against the live site. The server (schema, migrations, CSV
-import, auth, ingest and read APIs, and scoring), the installer, the extension (session check,
-receipt sync, offer sync, paced clipping of allowlisted offers, and price-type offers recorded as
-price observations), and the MCP sidecar are here. A store price lookup is not: see
-`docs/safeway-api.md`.
+| Store | What it does | Notes |
+|---|---|---|
+| Safeway | Clips every allowlisted offer, keeps receipts, records price-type offers as price observations. | On by default. [`docs/safeway-api.md`](docs/safeway-api.md). |
+| Target | Imports in-store and online purchase history, and saves "Coupons to apply" offers chosen by the server's save plan, because the account holds a limited number (read from Target every run). | Off until you turn it on. Keeps a reserve of free slots for saving by hand, and never unsaves what a person saved. [`docs/target-api.md`](docs/target-api.md). |
+| Lunardi's (AppCard) | Clips every AppCard offer of the one allowed type, and imports receipts. | Off until you turn it on. Sign in on top-level `appcard.com`, not the lunardis.com embed. **Not yet run live**: session length, the sign-in modal check, and the deposit and bag line names are unverified. [`docs/appcard-api.md`](docs/appcard-api.md). |
+
+Each store runs under whichever account is signed in on its site in your Chrome, with its own
+lease, session tab, run record, and stop: one store being signed out, challenged, or on the wrong
+account stops only that store. The extension never signs in or answers a bot check. Each store's
+account is fingerprinted so a second account can never land in the first one's records (see
+"Changing a store's account" below).
+
+The designs are in
+[`docs/superpowers/specs/2026-12-02-coupon-clipper-design.md`](docs/superpowers/specs/2026-12-02-coupon-clipper-design.md)
+(v1, Safeway) and
+[`docs/superpowers/specs/2026-12-02-coupon-clipper-v2-design.md`](docs/superpowers/specs/2026-12-02-coupon-clipper-v2-design.md)
+(v2, Target and Lunardi's).
+
+Status: Safeway and Target run live. Lunardi's is built and merged but has had no live extension
+run yet. The server (schema, migrations, CSV import, auth, ingest and read APIs, scoring, and the
+Target save plan), the installer, the extension (all three stores), and the MCP sidecar are here.
+A store price lookup is not: see `docs/safeway-api.md`. Stores with nothing to clip, and CVS,
+Walmart, and Walgreens, are out of scope for now (v2 design sections 2 and 9).
 
 ## Start here
 
 1. [`docs/deploy.md`](docs/deploy.md): install on the app host, the Cloudflare tunnel route and
    Access application, and the extension's LAN and away-from-home settings.
 2. [`docs/extension-install.md`](docs/extension-install.md): load the Chrome extension, step by
-   step for Gentoo and for Windows 11.
-3. [`docs/end-to-end.md`](docs/end-to-end.md): the check to run once. It also settles what the
-   code could not test against the real Safeway site.
+   step for Gentoo and for Windows 11, then sign in to each store, turn it on, and set account
+   labels and Target's reserve slots.
+3. [`docs/end-to-end.md`](docs/end-to-end.md): the checks to run by hand. Part 1 is Safeway.
+   Part 2 is Target, Lunardi's, and the three stores together, and marks what is still
+   unverified.
 4. [`docs/mcp-setup.md`](docs/mcp-setup.md): let Claude read the data.
 
 ## Layout
@@ -38,20 +56,30 @@ server/                     Flask app, Python 3.12 or 3.14, package coupon_clipp
     migrations/NNNN_*.sql   the schema, one numbered file per change
     nonproduct.py           which receipt rows are fees, deposits, or donations
     csv_import.py           import of the purchase-history CSV export
-    cli.py                  the coupon-clipper command
+    cli.py                  the coupon-clipper command (migrate, import-csv, repin)
+    fingerprint.py          per-store account salt and pinned digest
+    save_plan.py            POST /api/v1/save-plan: which Target offers to save
+    scoring.py              deal and bonus scores
+    read.py                 the read API and the status page
     health.py               GET /healthz
   tests/                    pytest; conftest.py holds the shared fixtures
 extension/                  Chrome extension, Manifest V3, plain JavaScript modules, no build step
   manifest.json             permissions: alarms, storage, scripting, webRequest (observe only),
-                            and safeway.com only
-  background.js             service worker: alarms, start-up, "Run now"
-  lib/                      run orchestration, server client, offline queue, settings, session tab
+                            and the three stores' own hosts (safeway.com, target.com with its
+                            api and redsky hosts, appcard.com)
+  background.js             service worker: alarms, start-up, "Run now", the badge
+  lib/                      run orchestration and the per-store loop, server client, account
+                            fingerprint, offline queue, settings, session tab
+  vendors/index.js          the registry: one line per store, Safeway first
   vendors/safeway.js        the Safeway adapter (session, receipts, offers, clip; prices are a stub)
-  popup/, options/          status popup and settings page
+  vendors/target.js         the Target adapter (history, offer grid, capacity, save, unsave)
+  vendors/lunardis.js       the Lunardi's adapter (AppCard offers, activate, receipts)
+  vendors/*-normalize.js    each store's responses turned into the server's shapes
+  popup/, options/          status popup (one row per store) and settings page
   test/                     node:test suites and synthetic fixtures
 mcp/                        read-only MCP sidecar, Python 3.12 or 3.14, package coupon_clipper_mcp
   src/coupon_clipper_mcp/
-    server.py               the four read tools and build_server
+    server.py               the four read tools (each takes a store) and build_server
     client.py               GET-only JSON client for the server's HTTP API
     http.py                 the Streamable HTTP service (python -m coupon_clipper_mcp.http)
     remote.py, tools.py,    synced from mcp-server-shared; never edited here
@@ -62,8 +90,10 @@ mcp/                        read-only MCP sidecar, Python 3.12 or 3.14, package 
 deploy/                     installer, OpenRC scripts, and conf.d templates for both services
 docs/api.md                 every HTTP route and the auth rule
 docs/deploy.md              installing on the app host, tunnel and Access, the extension's address
-docs/extension-install.md   loading the extension on Gentoo and Windows 11
-docs/end-to-end.md          the one-time check, and the open questions it settles
+docs/extension-install.md   loading the extension on Gentoo and Windows 11, per-store sign-in
+docs/end-to-end.md          the hand checks (Safeway, then Target and Lunardi's) and open questions
+docs/target-api.md          what is known of Target's private API, and what the extension does
+docs/appcard-api.md         the same for AppCard (Lunardi's)
 docs/mcp-setup.md           the sidecar: tools, settings, tunnel route, Access, rollback
 ```
 
@@ -102,7 +132,20 @@ The server reads these from the environment, falling back to `/etc/conf.d/coupon
 | `CF_ACCESS_AUD` | unset | AUD tag of the Access application in front of the server. Comma-separated if there are several. |
 
 With either Access setting unset, requests through the tunnel are refused and the LAN still
-works.
+works. The v2 release added no server settings.
+
+### Extension settings
+
+These live in the extension's options page (`chrome.storage.local`, per browser), not in conf.d.
+They are in [`docs/extension-install.md`](docs/extension-install.md) section 3.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Server URL, machine label, Access service token | none | Where the extension posts, the name of this browser, and the optional token for the public hostname. |
+| Run automatically | on | Alarms and start-up runs. Off, only **Run now** starts one. |
+| Run at *store* (per store) | Safeway on, Target and Lunardi's off | Turn each store on in **one** browser only, after signing in to it. |
+| Account label (per store) | empty | A short generic note for which account this is, up to 60 characters. Sent with each run and shown to Claude, so never a name, username, email, or phone number. |
+| Reserve slots (Target) | 5 | Saved-offer slots to keep free for saving by hand, 0 to 1000. The larger of this and 10% of the account's slots is kept free (8 of 75 by default). |
 
 ## Install and upgrade
 
@@ -142,7 +185,10 @@ chosen port is written to conf.d as `COUPON_CLIPPER_PORT`; the bind address and 
 `COUPON_CLIPPER_BIND` and `COUPON_CLIPPER_THREADS`. Those three are read by the init script,
 not by the server, so they are not in the settings table above.
 
-**Upgrading.** `git pull`, then run `sh deploy/setup-coupon-clipper.sh` again. It reinstalls the
+**Upgrading.** The v2 release runs two migrations on start-up: one rebuilds the `products` and
+`line_items` tables (every row keeps its ID) and one adds a column, so take the database copy
+below first. Deploy the server first, then reload the extension, then update the sidecar
+([`docs/end-to-end.md`](docs/end-to-end.md) step 18). `git pull`, then run `sh deploy/setup-coupon-clipper.sh` again. It reinstalls the
 code, refreshes the init script (code, not config), appends any conf.d keys a new release added,
 runs new migrations, and restarts the service. It never rewrites an existing conf.d value and
 never touches the data directory except through migrations, so take a copy of the database
@@ -158,8 +204,9 @@ for the server and for the sidecar.
 ## The MCP sidecar
 
 `coupon-clipper-mcp` gives Claude four read-only tools (`get_trip_summary`, `get_deals`,
-`get_clip_activity`, and `get_purchase_history`) over the server's HTTP API, behind Cloudflare
-Access. The same installer sets it up: its own `coupon-clipper-mcp` user that cannot read
+`get_clip_activity`, and `get_purchase_history`, each with an optional `vendor` of `safeway`,
+`target`, or `lunardis`) over the server's HTTP API, behind Cloudflare Access. Without `vendor`
+the answer covers every store. Deploy it after the server release that understands `vendor=all`. The same installer sets it up: its own `coupon-clipper-mcp` user that cannot read
 `/var/lib/coupon-clipper`, a venv in `/opt/coupon-clipper-mcp`, `/etc/conf.d/coupon-clipper-mcp`,
 and the OpenRC service `coupon-clipper-mcp` on a free port other than the server's. It stays off
 until you set its public host and Access settings. See [`docs/mcp-setup.md`](docs/mcp-setup.md).
