@@ -12,6 +12,12 @@ replaced with a placeholder. Never commit real values.
   sign-in session from the browser's cookies. This is why a freshly opened safeway.com tab can
   run calls even when the last visit was hours ago, as long as the long-lived session hasn't
   expired.
+- **The page reloads itself after a refresh** (seen 2026-12-03). The access token lasts about
+  45 minutes. When the coupons page (`/loyalty/coupons-deals`) loads with a stale one, it
+  refreshes the session, moves to `/loyalty/coupons-deals.html`, and reloads, so the tab reports
+  "complete" once before the token is there. Loaded again with a fresh token, it does neither.
+  The extension's session check therefore reads the page for up to 20 seconds before it says
+  "signed out" (`SESSION_WAIT_MS` in `extension/vendors/safeway.js`).
 - **Bot protection.** The site loads an Imperva-style challenge script. There's a `reese84` key
   in local storage, and the script lives at an obfuscated path on www.safeway.com. Calls made
   from inside a real page inherit whatever it sets. Calls made from outside the page do not.

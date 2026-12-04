@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   NotImplementedError,
+  SESSION_POLL_MS,
+  SESSION_WAIT_MS,
   SafewayChallengeError,
   SafewayHttpError,
   createSafewayAdapter,
@@ -17,13 +19,13 @@ const NOW = Date.parse('2026-12-02T18:00:00Z');
 // Synthetic stand-ins for the site's fixed headers. Real values are never committed.
 const SITE = { 'X-SWY_API_KEY': 'k0000', 'X-IBM-Client-Id': 'id-0000', 'X-IBM-Client-Secret': 'secret-0000' };
 
-function adapterWith(handler, { siteHeaders = async () => ({ ...SITE }) } = {}) {
+function adapterWith(handler, { siteHeaders = async () => ({ ...SITE }), sleep = async () => {} } = {}) {
   const calls = [];
   const exec = async (func, args) => {
     calls.push({ func, args });
     return handler(func, args);
   };
-  return { calls, adapter: createSafewayAdapter({ exec, now: () => NOW, siteHeaders, random: () => 0.25 }) };
+  return { calls, adapter: createSafewayAdapter({ exec, now: () => NOW, siteHeaders, random: () => 0.25, sleep }) };
 }
 
 const goodSession = { ok: true, hasToken: true, expiresAtMs: NOW + 600_000, storeId: '9999', loyaltyId: '1234567890' };
@@ -49,6 +51,49 @@ test('session: a malformed loyalty number or store ID is dropped, not forwarded'
   assert.equal(session.loyaltyId, null);
   assert.equal(session.storeId, null);
   assert.equal(session.signedIn, true);
+});
+
+// The coupons page, loaded with a stale access token, refreshes the session and reloads itself
+// (seen on the real site, 2026-12-03): for a few seconds the page has no token, an expired one,
+// or cannot be read at all.
+test('checkSession waits for the page to finish its own session refresh before calling it signed out', async () => {
+  const reads = [
+    () => ({ ...goodSession, expiresAtMs: NOW - 1 }), // the stale token, before the page's reload
+    () => { throw new Error('Frame with ID 0 was removed.'); }, // mid-reload
+    () => ({ ok: true, hasToken: false, expiresAtMs: null, storeId: null, loyaltyId: null }), // not set yet
+    () => goodSession,
+  ];
+  const sleeps = [];
+  let read = 0;
+  const adapter = createSafewayAdapter({
+    exec: async () => reads[read++](),
+    now: () => NOW,
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  assert.deepEqual(await adapter.checkSession(), { signedIn: true, storeId: '9999', loyaltyId: '1234567890' });
+  assert.equal(read, 4);
+  assert.deepEqual(sleeps, [SESSION_POLL_MS, SESSION_POLL_MS, SESSION_POLL_MS]);
+});
+
+test('checkSession: a signed-in page is read once, with no wait', async () => {
+  const sleeps = [];
+  const { adapter, calls } = adapterWith(() => goodSession, { sleep: async (ms) => { sleeps.push(ms); } });
+  assert.equal((await adapter.checkSession()).signedIn, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(sleeps, []);
+});
+
+test('checkSession: a page that never has a live token is signed out, after the whole wait', async () => {
+  let slept = 0;
+  const { adapter, calls } = adapterWith(() => ({ ok: true, hasToken: false }), { sleep: async (ms) => { slept += ms; } });
+  assert.deepEqual(await adapter.checkSession(), { signedIn: false, storeId: null, loyaltyId: null });
+  assert.equal(slept, SESSION_WAIT_MS);
+  assert.equal(calls.length, SESSION_WAIT_MS / SESSION_POLL_MS + 1);
+});
+
+test('checkSession: a page that can never be read is an error, not signed out', async () => {
+  const { adapter } = adapterWith(() => { throw new Error('Frame with ID 0 was removed.'); });
+  await assert.rejects(adapter.checkSession(), /Frame with ID 0 was removed/);
 });
 
 test('listReceipts posts the captured instore body (with the banner) from the page, with the token added there', async () => {
