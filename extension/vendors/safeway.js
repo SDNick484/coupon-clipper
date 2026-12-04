@@ -92,6 +92,15 @@ export function isChallenge(response) {
   return Boolean(response && (response.html || response.notJson));
 }
 
+// How long checkSession waits for the page to show a live token before it says "signed out".
+// Seen on the real site (2026-12-03): loaded with a stale access token (they last about 45
+// minutes), the coupons page refreshes the session and then reloads itself, so for a few
+// seconds after the tab first reports "complete" the page has an expired token, no token, or
+// is mid-navigation and cannot be read. A page that is really signed out never gets a token,
+// so it is reported after the whole wait.
+export const SESSION_WAIT_MS = 20000;
+export const SESSION_POLL_MS = 500;
+
 // Something the run cannot fix by retrying: no session token, no store, or no site headers.
 export class SafewaySetupError extends Error {
   constructor(message) {
@@ -279,7 +288,14 @@ export function normalizeSession(raw, nowMs) {
 // exec(func, args): runs func in the safeway.com page (lib/session-tab.js).
 // siteHeaders(): the fixed site headers seen in the page's traffic, or null (lib/site-headers.js).
 // random(): for the offer list's cache-busting `rand` parameter.
-export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async () => null, random = Math.random }) {
+// sleep(ms): the pause between session reads while the page settles.
+export function createSafewayAdapter({
+  exec,
+  now = Date.now,
+  siteHeaders = async () => null,
+  random = Math.random,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
   let session = null;
   const listed = new Map(); // receipt_id -> normalized header
   let warnings = [];
@@ -337,8 +353,23 @@ export function createSafewayAdapter({ exec, now = Date.now, siteHeaders = async
     // (v2 design 5.2), it has no clip cap, and nothing is ever unclipped.
 
     // { signedIn, storeId, loyaltyId }, or signedIn false. Never signs in.
+    // Reads the page until it shows a live token, for up to SESSION_WAIT_MS (see there): the
+    // page may still be refreshing its own session. A read that throws (the page is navigating)
+    // is tried again; if the last one throws too, that error is the answer, not "signed out".
     async checkSession() {
-      session = normalizeSession(await exec(pageReadSession, []), now());
+      const reads = Math.ceil(SESSION_WAIT_MS / SESSION_POLL_MS) + 1;
+      for (let i = 0; i < reads; i += 1) {
+        if (i > 0) await sleep(SESSION_POLL_MS);
+        let raw;
+        try {
+          raw = await exec(pageReadSession, []);
+        } catch (err) {
+          if (i === reads - 1) throw err;
+          continue;
+        }
+        session = normalizeSession(raw, now());
+        if (session.signedIn) break;
+      }
       return session;
     },
 
