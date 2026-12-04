@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SAFEWAY_SESSION_URL } from '../lib/constants.js';
+import { SAFEWAY_SESSION_URL, TAB_EDIT_ATTEMPTS, TAB_EDIT_RETRY_MS } from '../lib/constants.js';
 import { withSafewayTab } from '../lib/session-tab.js';
 
 // A chrome.* double. `tabs` are the safeway.com tabs the owner has open. A reload or an update
@@ -25,9 +25,19 @@ function fakeChrome(tabs, { neverLoads = false } = {}) {
     }, 0);
   };
   let nextId = 100;
-  return {
+  // Chrome refuses every tab strip edit (create, update, remove) while the owner drags a tab.
+  // chrome.busyEdits = n makes the next n edits fail that way, before they do anything.
+  const edit = (api, name) => {
+    if (api.busyEdits > 0) {
+      api.busyEdits -= 1;
+      calls.push(['busy', name]);
+      throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
+    }
+  };
+  const api = {
     calls,
     byId,
+    busyEdits: 0,
     // What Chrome does on its own: swap a tab for a new one (prerendering), or close it. With
     // silent: true the tab is gone before Chrome's event reaches the extension.
     replace(oldId, newId) {
@@ -52,10 +62,12 @@ function fakeChrome(tabs, { neverLoads = false } = {}) {
         navigate(id);
       },
       update: async (id, props) => {
+        edit(api, 'update');
         calls.push(['update', id, props]);
         navigate(id, props.url);
       },
       create: async (props) => {
+        edit(api, 'create');
         calls.push(['create', props]);
         const tab = { id: nextId++, url: props.url, status: 'loading' };
         byId.set(tab.id, tab);
@@ -63,6 +75,7 @@ function fakeChrome(tabs, { neverLoads = false } = {}) {
         return tab;
       },
       remove: async (id) => {
+        edit(api, 'remove');
         calls.push(['remove', id]);
         byId.delete(id);
       },
@@ -87,6 +100,7 @@ function fakeChrome(tabs, { neverLoads = false } = {}) {
       },
     },
   };
+  return api;
 }
 
 const names = (chrome) => chrome.calls.map((c) => c[0]);
@@ -148,6 +162,54 @@ test('a reused tab that never finishes loading fails the run step and is not clo
   );
   assert.equal(chrome.byId.has(7), true);
   assert.equal(chrome.calls.some((c) => c[0] === 'exec'), false);
+});
+
+// While the owner drags a tab, Chrome refuses tab strip edits with "Tabs cannot be edited right
+// now (user may be dragging a tab)". The edit did nothing, so it is safe to wait and ask again.
+
+test('opening the session tab while the owner drags a tab waits and tries again', async () => {
+  const chrome = fakeChrome([]);
+  chrome.busyEdits = 2;
+  const sleeps = [];
+  const result = await withSafewayTab(chrome, async (exec) => exec(() => 1, []), opts(sleeps));
+  assert.equal(result, 'done');
+  assert.deepEqual(names(chrome), ['query', 'busy', 'busy', 'create', 'exec', 'remove']);
+  assert.deepEqual(sleeps, [TAB_EDIT_RETRY_MS, TAB_EDIT_RETRY_MS, 5]);
+});
+
+test('sending a reused tab to the session page while the owner drags a tab waits and tries again', async () => {
+  const chrome = fakeChrome([{ id: 8, url: 'https://www.safeway.com/account/purchases', status: 'complete' }]);
+  chrome.busyEdits = 1;
+  await withSafewayTab(chrome, async (exec) => exec(() => 1, []), opts());
+  assert.deepEqual(names(chrome), ['query', 'busy', 'update', 'exec']);
+  assert.deepEqual(chrome.calls.at(-1), ['exec', 8, 'complete']);
+});
+
+test("the run's own tab is still closed when the owner is dragging a tab at the end", async () => {
+  const chrome = fakeChrome([]);
+  await withSafewayTab(
+    chrome,
+    async (exec) => {
+      await exec(() => 1, []);
+      chrome.busyEdits = 3;
+    },
+    opts(),
+  );
+  assert.deepEqual(names(chrome).slice(-4), ['busy', 'busy', 'busy', 'remove']);
+  assert.equal(chrome.byId.size, 0);
+});
+
+test('a tab strip that stays busy fails the run step after a bounded wait', async () => {
+  const chrome = fakeChrome([]);
+  chrome.busyEdits = Infinity;
+  const sleeps = [];
+  await assert.rejects(
+    withSafewayTab(chrome, async () => 'unused', opts(sleeps)),
+    /Tabs cannot be edited right now/,
+  );
+  assert.equal(names(chrome).filter((n) => n === 'busy').length, TAB_EDIT_ATTEMPTS);
+  assert.equal(sleeps.length, TAB_EDIT_ATTEMPTS - 1);
+  assert.equal(names(chrome).includes('create'), false);
 });
 
 test('nothing in the session tab module activates a tab or a window', async () => {
