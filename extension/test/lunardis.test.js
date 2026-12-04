@@ -399,6 +399,24 @@ test('clip() activates with PUT, treats an already-activated answer as success, 
   assert.match(failed.error, /HTTP 500 \(boom #\)/);
 });
 
+// Seen on the first live run: the activate answers 200 with a body that is not JSON, labelled
+// text/html, and the offer is clipped. That is a success, not a sign-in page.
+test('clip(): a 200 with no JSON body is a clip; an HTML page or a 401 still stops clipping', async () => {
+  const answers = {
+    7000001: { ok: true, status: 200, json: null, html: false, message: null },
+    7000002: { ok: true, status: 200, json: null, html: true, message: null },
+  };
+  const adapter = createLunardisAdapter({
+    exec: fakePage({ activate: (req) => answers[req.url.match(/offers\/(\d+)\/activate/)[1]] }).exec,
+  });
+  const offers = await adapter.listOffers();
+  const byId = (id) => offers.find((o) => o.offer_id === id);
+  assert.deepEqual(await adapter.clip(byId('7000001')), { ok: true });
+  const page = await adapter.clip(byId('7000002'));
+  assert.equal(page.ok, false);
+  assert.equal(page.stop, true);
+});
+
 // ---- Whole runs ----------------------------------------------------------------------------
 
 // A server double that records every request with its fingerprint, and answers the salt.
@@ -674,6 +692,21 @@ test('pageAppCard reads each value where the page keeps it, fills placeholders i
     await pageAppCard({ op: 'fetch', url: '/baseapi/1.0/merchant/{merchant}/receipts/900000501?authenticationToken={auth_token}' });
     assert.equal(fetched[2].url, `/baseapi/1.0/merchant/${MERCHANT}/receipts/900000501?authenticationToken=${AUTH_TOKEN}`);
     assert.deepEqual(Object.keys(fetched[2].init.headers), ['Accept']);
+
+    // A 200 that is not JSON is an HTML page only when the body is one. The activate's own
+    // answer is labelled text/html and is not a page.
+    const answer = (body) => set('fetch', async () => ({
+      ok: true, status: 200, headers: { get: () => 'text/html; charset=utf-8' }, text: async () => body,
+    }));
+    const put = { op: 'fetch', method: 'PUT', url: '/baseapi/1.0/token/{token}/offers/7000001/activate?branchId={branch_id}' };
+    for (const body of ['', 'OK']) {
+      answer(body);
+      assert.deepEqual(await pageAppCard(put), { ok: true, status: 200, json: null, html: false, message: null });
+    }
+    for (const body of ['<!DOCTYPE html><html><head></head><body>Sign in</body></html>', '\n <html lang="en">']) {
+      answer(body);
+      assert.deepEqual(await pageAppCard(put), { ok: true, status: 200, json: null, html: true, message: null });
+    }
 
     // A value the page does not hold is an error and no call is made.
     urls.length = 0;

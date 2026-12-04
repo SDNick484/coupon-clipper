@@ -77,6 +77,9 @@ PUT /baseapi/1.0/token/<t>/offers/<offerId>/activate?source=web_desktop&referrer
 ```
 
 - Returned 200 and the offer moved to the clipped list. One clip was made during the capture.
+- The 200 carries no JSON and is labelled `text/html` (seen on the first live run, where the
+  offer was clipped). So an HTML label alone is not a sign-in page: the adapter treats a 200 as a
+  sign-in page only when the body is an HTML document. The body itself was not recorded.
 
 ## Receipts
 
