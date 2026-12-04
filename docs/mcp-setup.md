@@ -49,6 +49,13 @@ deal, for example "on the Target Circle account". At Target it also says that Ci
 saved coupons apply automatically at checkout, so a deal that is not saved can still come off the
 price; Target's `slots` (saved-coupon slots filled and total) is in the summary.
 
+**Account labels are shown to the assistant.** Each store's `account_label` is the short text you
+typed in the extension's options for that store, sent with the run record, and Claude reads it and
+repeats it ("on the Circle account"). Use a generic label such as `main account`. Never put a
+username, an email address, a name, or a phone number in it; the extension refuses an `@` and
+seven or more digits, but it cannot tell a name from a word. A store with no label is named by
+store only. Whatever the label says reaches Anthropic's servers as part of the conversation.
+
 Arguments are checked before anything is sent: `vendor` is one of the three names, `limit` is 1 to
 100, `days` 1 to 90, a query at most 100 characters, and `get_purchase_history` needs at least one
 letter or digit in its query. A refusal from the server (for example a bad argument) is passed on
@@ -162,10 +169,35 @@ In Claude, open **Customize > Connectors > Add custom connector**, enter
 Access. The connector then calls as you, a person. For Claude Code:
 `claude mcp add --transport http coupon-clipper https://mcp.example.com/coupon-clipper/mcp`.
 
-Ask "Anything good at the store this week?" and Claude calls `get_trip_summary`. If the data is stale
-or the Safeway account is signed out, the answer should start with that.
+Ask "Anything good this week?" and Claude calls `get_trip_summary` for every store. Ask "Anything
+good at Target?" and it passes `vendor` `target`. If a store's data is stale or a store's account is
+signed out, the answer should start with that warning and name the store. Each deal should name its
+store and account label, and a Target answer should say that Circle deals beyond the saved coupons
+apply at checkout on their own. [`end-to-end.md`](end-to-end.md) step 25 has the full check.
 
-### 2.5 A service token (optional)
+### 2.5 Upgrading to the multi-store release
+
+Deploy in this order: **the server, then the extension, then the sidecar**
+([`end-to-end.md`](end-to-end.md) step 18).
+
+1. Back up the database, then run `sh deploy/setup-coupon-clipper.sh`, which migrates the server
+   (schema version 3) and restarts both services.
+2. Reload the extension and turn on the stores you want ([`extension-install.md`](extension-install.md)).
+3. The sidecar picks up the new tool arguments when it restarts. The installer restarts it if it
+   is running.
+
+The sidecar always sends `vendor=all` or a named store, never a request without `vendor`. Against a
+server from before the multi-store release, that is refused as an unknown vendor, and Claude sees
+that refusal in place of an answer. If every tool fails that way after an upgrade, the server was
+not upgraded first: run the installer on the app host. The server's answer to a request with no
+`vendor` is unchanged from v1, which is why the sidecar could stay on an old server until this
+release.
+
+If an answer names a store you never turned on, it has data on the server (a run, a receipt, or
+an offer was recorded). A store that was never set up has none and is left out of the all-stores
+answer, so it does not make the data look stale.
+
+### 2.6 A service token (optional)
 
 A claude.ai connector signs in as a person and needs nothing here. Only if a client ever connects
 with an Access service token:
@@ -175,7 +207,7 @@ vim /etc/conf.d/coupon-clipper-mcp   # MCP_ALLOWED_SERVICE_TOKENS=<client id>.ac
 rc-service coupon-clipper-mcp restart
 ```
 
-### 2.6 Rollback
+### 2.7 Rollback
 
 | Goal | Action |
 |------|--------|

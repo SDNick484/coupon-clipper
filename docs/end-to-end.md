@@ -1,14 +1,22 @@
 # End-to-end check
 
-A numbered check you run once, by hand, after the server is deployed ([`deploy.md`](deploy.md))
-and the extension is installed ([`extension-install.md`](extension-install.md)). It confirms the
-whole path works: Safeway to the extension to the server to Claude, and that clips really land on
-safeway.com.
+A numbered check you run by hand, after the server is deployed ([`deploy.md`](deploy.md)) and
+the extension is installed ([`extension-install.md`](extension-install.md)). It confirms the
+whole path works: each store to the extension to the server to Claude, and that clips and saves
+really land on the store's site.
 
-It also settles five things that no earlier change could test, because none of the code was ever
-run against the live site. Each is marked **Settles**. For each, the check says what a good
-result looks like, what to capture if it is not, and where in the code the answer would change
-something.
+It has two parts:
+
+- **Part 1 (steps 1 to 17): Safeway.** The original check. Safeway has since run live (the first
+  run clipped 393 of 398 offers), so on an installation that already runs Safeway you can skip
+  to Part 2. Do Part 1 on a fresh install, or after a change to Safeway's code.
+- **Part 2 (steps 18 to 26): Target and Lunardi's, and the three stores together.** The v2
+  pass. Target has run live (history, saving, and unsaving). Lunardi's has **not** had a live
+  extension run yet, so step 21 is a first run and marks what it settles.
+
+Part 1 settles five things that the code could not test without the live site. Each is marked
+**Settles**. For each, the check says what a good result looks like, what to capture if it is
+not, and where in the code the answer would change something.
 
 The five open questions:
 
@@ -23,8 +31,9 @@ The five open questions:
 5. Whether price-type offers (`PD` and `BASE`) tie to the product names on your receipts
    (step 14).
 
-Plan on an hour: the first run clips every unclipped offer at a gentle pace and takes roughly 15
-to 20 minutes on its own.
+Plan on an hour for Part 1: the first Safeway run clips every unclipped offer at a gentle pace and
+takes roughly 15 to 20 minutes on its own. Part 2 is another hour or so, mostly waiting between
+Target's backfill runs.
 
 ## 0. Ground rules for captures
 
@@ -96,7 +105,7 @@ use the public address ([`extension-install.md`](extension-install.md) section 3
 extension is installed. You want the first run to happen when you are ready, with DevTools open.
 You will tick it again in step 16. **Run now** works either way.
 
-Click the extension icon. Expect: **Last good run: never**, **Safeway: unknown**, **Server: not
+Click the extension icon. Expect: **Last good run: never**, **Session: unknown** (in the Safeway row), **Server: not
 contacted yet**.
 
 ## 4. Prepare Safeway, and confirm the "already clipped" response
@@ -157,13 +166,13 @@ unclipped.
 ## 6. Read the result in the popup
 
 You can open the popup during the run. While **Running since** shows, it updates live after each
-step and each batch of 12 clips: **Server** and **Safeway** fill in, and **Offers seen**, **Clipped**,
+step and each batch of 12 clips: **Server** and **Session** fill in, and **Offers seen**, **Clipped**,
 and **Clip failures** show the run's counts so far. When the run ends, a good result:
 
 | Field | Good |
 |---|---|
 | Last run | `ok`, or `clip_errors` if a few clips failed (both count as a good run, so **Last good run** is now) |
-| Safeway | `signed in` |
+| Session (Safeway row) | `signed in` |
 | Server | `reachable` |
 | New receipts | the number from step 1's date range (a handful if you imported the CSV) |
 | Offers seen | the size of the gallery, around 400 (it was 397 when the API was captured) |
@@ -171,8 +180,10 @@ and **Clip failures** show the run's counts so far. When the run ends, a good re
 | Clip failures | absent or a small number |
 | Last errors | empty |
 
-The toolbar icon has no badge on `ok`, `!` when signed out, and `ERR` for `failed` or
-`clip_errors`.
+The toolbar icon has no badge on `ok`. It shows `!` when a store needs you (signed out, a bot
+check, or the wrong account) and `ERR` when a store's last run was `failed` or `clip_errors` and
+nothing needs you. The popup has one row per turned-on store, so with only Safeway on it reads as
+before.
 
 What each problem looks like:
 
@@ -400,7 +411,7 @@ Do this only after the earlier steps passed. It signs you out of Safeway and bac
 Expected, because the session step is the first thing a run does and a signed-out result ends
 the run before any Safeway data call:
 
-- The popup shows **Safeway: signed out: sign in on safeway.com**, the toolbar icon shows `!`,
+- The Safeway row shows **Session: signed out: sign in on safeway.com**, the toolbar icon shows `!`,
   and **Last errors** lists `session: signed out of safeway.com`.
 - **Last run** is `signed_out`, and the server was told: the run appears in
   `curl -s 'http://192.0.2.10:8790/api/v1/clips?days=1' | jq '.runs[0].status'` as
@@ -412,9 +423,12 @@ Then sign in to Safeway again yourself, and click **Run now** once more: expect 
 
 A second thing to record: the extension reloads an existing safeway.com tab before using it, so a
 stale token in an old tab should not matter. Leave a safeway.com tab open for over an hour (the
-access token lasts about 45 minutes), then click **Run now**. If the popup still says signed out
-while you are still signed in, the reload did not refresh the token. Record that, and how long
-the tab had been open.
+access token lasts about 45 minutes), then click **Run now**. Safeway's page handles a stale
+token by refreshing the session and reloading itself, and the session check waits for that: it
+reads the page every half second for up to 20 seconds and reports signed out only if no live
+token ever appears. So a run that starts on a stale token takes a few seconds longer, and a run
+that is really signed out takes 20 seconds longer to say so. If the popup still says signed out
+while you are still signed in, record that and how long the tab had been open.
 
 ## 13. Settles 4b: what a challenge looks like
 
@@ -436,7 +450,7 @@ extension reports it, never answers it, and never retries it:
   receipt detail call, ends the run after that one call, followed by
   `receipts: ...: stopping the run, the page needs attention (a challenge is never answered)`.
   Receipts fetched before it are still sent to the server. The offers and clip steps do not run.
-  The run's status is `failed`.
+  The run's status is `failed`, and the toolbar shows `!` (it needs you), not `ERR`.
 - An ordinary failure on a receipt detail call (a 429 or 500, say) is not a challenge: those
   still count, and 5 in a row end the receipt step. The later steps are still tried.
 - A challenge on the offer listing fails the offers step once, and that skips clipping because
@@ -556,9 +570,339 @@ When the answers change the code or the notes, the places are: the receipt field
 `ALREADY_CLIPPED` in the same normalizer; `extension/lib/site-headers.js`; and
 `docs/safeway-api.md`, which records the receipt response shapes (placeholders only).
 
-## If you need to undo the first run
+# Part 2: Target, Lunardi's, and the three stores together
 
-Stop the service, put the step 1 copy back over the database, and start it again
-([`deploy.md`](deploy.md) section 5). The clips are on Safeway and stay: there is no un-clip in
-this project. Remove the extension on `chrome://extensions` to stop further runs, and untick
-**Run automatically** if you only want to pause them.
+Part 2 is the v2 pass. Do it after Safeway works (Part 1, or an installation that has run
+Safeway for a while). It covers Target (purchase history, then saving and unsaving by the
+server's plan), Lunardi's on AppCard, the three stores side by side, and the checks that only
+make sense with more than one store: the account fingerprint, and a run that survives its tab
+being closed.
+
+What is already settled by the owner's live runs, and what is still open, is marked in each step.
+Three rules from Part 1 carry over:
+
+- **Captures** follow step 0: nothing real goes into the repo, an issue, a pull request, or a
+  chat. That includes your Target guest ID, AppCard customer ID, session tokens, receipts, and
+  addresses. The store pages hold all of them.
+- **Never click Run now again after a bot check** (step 13). Target's check is HTTP 435 or a
+  `px-captcha` page; the extension stops Target for that run and never retries.
+- **Leave a store's tab alone while its run is going** (step 24 says why and what happens if you
+  do not).
+
+## 18. Upgrade the server and the extension to v2
+
+The order matters: **server first, then the extension, then the Claude sidecar.** The v2
+extension sends fields (`account_label`, an account fingerprint header, `target` and `lunardis`
+as stores) that a v1 server refuses, and the v2 sidecar asks for `vendor=all`, which a v1 server
+refuses as an unknown store.
+
+1. On the app host, take a copy of the database ([`deploy.md`](deploy.md) section 5). The
+   upgrade runs two migrations on start-up: `0002_multi_vendor.sql` rebuilds the `products` and
+   `line_items` tables (every row keeps its ID) and `0003_offer_redeemed_count.sql` adds a
+   column. Keep the copy until step 25 passes.
+2. From the checkout, `git pull`, then `sh deploy/setup-coupon-clipper.sh` again
+   ([`deploy.md`](deploy.md) section 5). It keeps every conf.d value and the data.
+3. Check the server:
+   ```sh
+   curl -s http://192.0.2.10:8790/healthz
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db "select vendor, name from vendors;"
+   ```
+   Expect `{"status": "ok", "schema_version": 3}` and three vendors: `safeway`, `target`, and
+   `lunardis`. Safeway's data is untouched: the server answers a read with no `vendor` exactly
+   as v1 did.
+4. Update the extension ([`extension-install.md`](extension-install.md) section 1), and press
+   the reload button on its card. Chrome now lists five hosts in its permissions (the three
+   stores' sites). Open **Options**: there is a **Stores** section with Safeway on and the other
+   two off.
+5. Untick **Run automatically** again, as in step 3, so no run starts before you are ready.
+6. Click **Run now** with only Safeway on and check it still ends `ok`, as in step 6. This is the
+   regression check: Safeway must behave as it did before. The run record now also carries
+   whatever account label you set for Safeway, if any.
+7. Update the sidecar last ([`mcp-setup.md`](mcp-setup.md) section 1 has the order).
+
+## 19. Target: sign in, turn it on, and read the history
+
+*Settled live:* the first backfill ran and stored Target receipts.
+*Not settled:* the items marked "record" below.
+
+1. In the same Chrome, sign in at `https://www.target.com` to the Circle account whose offers
+   should be saved. Pick your store on the site if it does not show one. Open
+   `https://www.target.com/deals/all?facet=tap_to_apply` and check that "Coupons to apply" lists
+   offers.
+2. In **Options**, **Stores**, turn on **Run at Target**. Give it a generic account label such
+   as `Circle account` (never a username, email, name, or phone number: the label is sent to the
+   server and the assistant reads it). Leave **Reserve slots** at 5. **Save**.
+3. Click **Run now**. A Target run takes a minute or more, so **do not touch the Target tab**.
+   The popup now has a Safeway row and a Target row. Expect the Target row to go
+   **Session: signed in**, then **New receipts** up to 40, then **Offers seen** and **Clipped**
+   (step 20 covers those).
+4. Check that receipts arrived:
+   ```sh
+   curl -s 'http://192.0.2.10:8790/api/v1/known-receipts?vendor=target' | jq '.receipt_ids | length'
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select source, count(*), min(purchase_date), max(purchase_date) from receipts
+      where vendor = 'target' group by source;"
+   ```
+   Expect up to 40 after the first run, newest purchases first. Online orders have an ID
+   starting `online-`.
+5. Spot-check one store receipt against the same order on target.com (your account's order
+   history):
+   ```sh
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select r.purchase_date, r.final_total_cents, r.tax_cents, l.name, l.quantity,
+             l.regular_price_cents, l.reduced_price_cents, p.product_key, p.dpci, p.department
+      from line_items l
+      join receipts r on r.vendor = l.vendor and r.id = l.receipt_id
+      join products p on p.vendor = l.vendor and p.id = l.product_id
+      where r.vendor = 'target' order by r.purchase_date desc limit 8;"
+   ```
+   - Products are keyed `tcin:...`, and a store receipt's lines have a `dpci` and a department.
+   - An online order's lines have a TCIN, a name, and a quantity, and **no prices, DPCI, or
+     department**: its detail call was never captured, so the extension builds it from the order
+     list.
+   - **Record:** whether `purchase_date` is the day the order page shows (the extension reads
+     `placed_date` as written when it has no zone, and converts a `Z` time to this machine's
+     zone), and whether `final_total_cents` matches. A date off by one is a time zone problem.
+6. Repeat **Run now** until **New receipts** is 0. The captured account had 112 store orders and
+   52 online orders, so expect about five runs at 40 receipts each. Scheduled runs finish the job
+   on their own over a day or two.
+7. Check that the account is pinned, without printing the digest:
+   ```sh
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select vendor, pinned_at is not null as pinned from account_fingerprints;"
+   ```
+   Expect a `target` row with `pinned` 1. Safeway has no fingerprint, so it has no pinned row.
+
+If the Target row shows **Needs you: Target showed a bot check; open the site and check it**,
+follow step 13: do not click **Run now** again, deal with the page by hand, and let a later run
+try. Record the time and which call it was.
+
+## 20. Target: saving and unsaving
+
+*Settled live:* a run saved 66 offers and stopped at 67 of 75 slots, keeping its 8-slot reserve.
+Later scheduled runs swapped offers: 8 unsaves (`DELETE`) went through with 0 failures. So the
+save and unsave requests work.
+
+The extension saves by the server's plan (`POST /api/v1/save-plan`, [`api.md`](api.md)). Each run
+it reads the account's own slot count, asks for a plan, unsaves first and then saves, and stops
+when the slots are full less the reserve.
+
+1. After a Target run, the popup's Target row shows **Saved slots: N of M filled**. N should be
+   at most M minus the reserve (the larger of **Reserve slots** and 10% of M, so 8 of 75 with the
+   defaults), plus any you saved by hand.
+2. Compare with Target itself: the saved offers in the Target app or on target.com match the
+   popup's N, and the offers the plan chose are ones your household buys (check a few against
+   [step 25](#25-the-read-side-and-claude-store-by-store)'s answer).
+3. Check the server's record:
+   ```sh
+   curl -s 'http://192.0.2.10:8790/api/v1/summary?vendor=target' | jq '{slots, counts, account_label}'
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select action, result, count(*) from clip_events where vendor = 'target' group by 1, 2;"
+   ```
+   Expect `slots` as `{filled, total}`, `clip` and (after a swap) `unclip` rows with result `ok`,
+   and no or few `error` rows. A save is a `clip` event and an unsave is an `unclip` event.
+4. **A hand-saved offer is never unsaved.** In the Target app, save one offer by hand, then
+   **Run now**. Afterwards the offer is still saved, and no event names it (put the offer's ID in
+   the query in your own shell; do not paste it anywhere):
+   ```sh
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select count(*) from clip_events where vendor = 'target' and vendor_offer_id = '<offer id>';"
+   ```
+   Expect 0. The offer's `saved_by` is `person` on the server after the next snapshot.
+5. **A removal by hand is respected.** Unsave one of the extension's offers by hand in the Target
+   app, then run twice. The offer is not saved again, and the server marks it:
+   ```sh
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select vendor_offer_id, no_resave_since from offers
+      where vendor = 'target' and no_resave_since is not null;"
+   ```
+   The mark is never cleared; it lasts until the offer ends.
+6. **The reserve.** Raise **Reserve slots** (for example to 20), **Save**, and **Run now**. The
+   extension adds no more saves past the new limit. It does **not** unsave anything just to win the
+   reserve back: unsaves only happen as one-for-one swaps for a better offer.
+7. **No server, no saves.** Optional: stop the server, click **Run now**, and check that Target
+   saved and unsaved nothing (the popup's slot count does not change, and the run record is queued
+   and goes out when the server is back). Start the server again.
+
+Still unrecorded: what Target answers to a save of an already-saved offer or an unsave of an
+offer already gone, and whether an offer used up (`redeemed_count` at its `redemption_limit`)
+stays in Target's saved list. If one of these shows up as a failed clip event, copy the HTTP
+status and message (no IDs) into your notes for `docs/target-api.md`.
+
+## 21. Lunardi's: the first live run (nothing here is verified yet)
+
+The Lunardi's code is merged and tested against a stub of the AppCard page, but **no live
+extension run has happened**. Treat this as the first run, with the popup and the server both
+in view. Four things are open, and this step settles them: the first live run itself, how long an
+AppCard session lasts, whether the sign-in modal check matches the real modal, and the real names
+of the deposit and bag lines.
+
+1. Sign in on the **top-level** `https://appcard.com/app/` (phone number and texted code, by
+   hand), **not** on lunardis.com (the frame there keeps its own separate sign-in; see
+   [`extension-install.md`](extension-install.md) section 4). Open
+   `https://appcard.com/app/available-coupons` and check that offers show. Note the time you
+   signed in.
+2. In **Options**, **Stores**, turn on **Run at Lunardi's** with a generic account label (for
+   example `main account`; never a name or phone number). **Save**.
+3. Click **Run now**. Expect, in the Lunardi's row: **Session: signed in**; then **Offers seen**
+   and **Clipped**, then **New receipts**. Clips run 0.3 to 0.8 seconds apart with a 15 to 25
+   second pause after every 12, and only offers of the one allowed AppCard type are clipped. Any
+   other type is recorded and left alone.
+4. **Record the first run's outcome**, exactly: the popup's **Last run** status and every line
+   under **Last errors** (no tokens or IDs). Anything unexpected here is a bug in code that has
+   never met the live page.
+5. Check the server:
+   ```sh
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select count(*), min(purchase_date), max(purchase_date) from receipts where vendor = 'lunardis';
+      select substr(product_key, 1, 5) as key, count(*) from products
+       where vendor = 'lunardis' group by 1;
+      select status, clip_eligible, count(*) from offers where vendor = 'lunardis' group by 1, 2;"
+   curl -s 'http://192.0.2.10:8790/api/v1/clips?days=1&vendor=lunardis' | jq '.counts, .runs[0]'
+   ```
+   - Receipts have no UPC, so a receipt line makes a `name:` product. A `upc:` product named
+     "Item name not found" is also expected: an offer's list of qualifying UPCs creates those.
+   - `counts.clipped` should match the number of offers the site now shows as added.
+6. Spot-check one receipt against AppCard's own receipt view: the date and time are the store's
+   wall clock, the total matches, and the lines add up to the total.
+7. **Settles: the session length.** AppCard's session may be short. The extension never signs
+   in, so when the session ends a run reports `signed_out`. Over the next days, read the runs:
+   ```sh
+   curl -s 'http://192.0.2.10:8790/api/v1/clips?days=7&vendor=lunardis' | jq '[.runs[] | {started_at, status}]'
+   ```
+   The first `signed_out` run, against the sign-in time from step 1, bounds how long the session
+   lasts. **Record it.** If it is only hours, sign-in will be needed too often to be useful, and
+   the design's fallback is to read the session from inside the lunardis.com frame, which is a
+   code change.
+8. **Settles: the sign-in modal check.** Sign out of appcard.com using the site's own menu, then
+   click **Run now**. Expect **Needs you: signed out of Lunardi's** with `!` on the toolbar, and
+   a `signed_out` run on the server. If the run reports some other error instead, the extension
+   did not recognize the real signed-out page: record the popup's text and what the tab shows (a
+   modal, a redirect, a blank page). Sign in again by hand afterwards.
+9. **Settles: the deposit and bag lines.** Receipt lines for a deposit or a bag (AppCard's item
+   type 209) carry no code, so the server flags them as non-products only if their **names**
+   contain a known word (`DEPOSIT`, `CRV`, `FEE`, `BAG CHARGE`, `DONATION`, `INSTANT SAVINGS`).
+   Find the real names:
+   ```sh
+   sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db \
+     "select name, is_non_product, count(*) from products where vendor = 'lunardis'
+      and (name like '%deposit%' or name like '%bag%' or name like '%crv%' or name like '%refund%'
+           or name like '%fee%') group by 1, 2;"
+   ```
+   Record the names of the deposit and bag lines and whether `is_non_product` is 1. A bag or
+   deposit line with `is_non_product` 0 will show up in "how often do I buy" answers as a
+   product. The rule lives in `server/coupon_clipper/nonproduct.py`, and widening it is its own
+   change.
+10. Also unrecorded: what AppCard answers to activating an offer that is already activated, and
+    to activating an alcohol offer. A failed clip whose message says "already clipped" or
+    "activated" is counted as done. If a clip fails with something else, record the HTTP status
+    and message.
+
+## 22. The three stores together
+
+1. Turn all three stores on, tick **Run automatically**, **Save**, and click **Run now**. The
+   popup has three rows. A run goes through them one after another, Safeway first, then Target,
+   then Lunardi's. Each has its own lease, tab, and run record, and is due by its own last good
+   run.
+2. **A store that stops does not stop the others.** Sign out of Lunardi's (as in step 21, item 8)
+   and **Run now**. Safeway and Target end `ok`; Lunardi's ends `signed_out` with `!` and its
+   store named in the badge's hover text. Check on the server:
+   ```sh
+   curl -s 'http://192.0.2.10:8790/api/v1/clips?days=1&vendor=all' | jq '[.runs[] | {vendor, status}]'
+   curl -s 'http://192.0.2.10:8790/api/v1/summary?vendor=all' | jq '.freshness'
+   ```
+   Expect one run per store, and a combined `freshness` that is not `ok`, with a warning that
+   names the store ("Lunardi's: Lunardi's signed the account out ... Sign in to appcard.com"). The other stores'
+   entries under `freshness.stores` stay `ok`. Sign in again and **Run now**: the warning goes.
+3. The status page, `http://192.0.2.10:8790/`, has one section per store, each with its account
+   label, counts, and (for Target) saved slots.
+
+## 23. The account fingerprint
+
+1. Step 19 item 7 showed a pin for Target, and step 21 should have added one for Lunardi's. The
+   server keeps only a digest, and the account's own ID never left the page.
+2. **Optional, and only if you have a second account at a store:** untick **Run automatically**,
+   sign in to the other account on that store's site in this Chrome, and click **Run now**.
+   Expect that store to stop at once: **Needs you: a different account is signed in at
+   Target**, `!` on the toolbar, nothing saved, clipped, or recorded for it, and no new run
+   record for that store on the server (the lease was refused with `account_mismatch`). The other
+   stores still run. Sign back in to the right account and **Run now**: the store runs normally
+   and the `!` clears.
+3. If you did change accounts on purpose, clear the pin instead: [`extension-install.md`](extension-install.md)
+   section 6 has the command (`coupon-clipper repin --vendor <store>` on the app host).
+
+## 24. A run survives its tab being closed
+
+The first live Target run failed because the run's tab went away mid-run: the owner closed it,
+and every later call failed with "No tab with id". A run now follows Chrome's replacement of the
+tab, or opens its own background tab once and carries on.
+
+Optional, once, on purpose:
+
+1. Click **Run now** with only Target on and the offers still to save or receipts still to fetch,
+   so the run lasts a minute or more. Find the Target tab it opened (a background tab at the end
+   of the tab strip) and close it.
+2. Expect the run to finish, and the popup's **Last errors** to list a `session:` line such as
+   `session: the target.com tab was closed during the run, so the run opened its own in the
+   background and carried on`. The run's status stays `ok`. A replaced tab reads `session:
+   Chrome replaced the target.com tab during the run (a new tab id); the run followed it`.
+3. Closing the new tab as well ends that store's run with `the target.com tab was closed during
+   the run, twice; the run stopped`, and the next run starts clean.
+
+It never takes over one of your own other tabs. Still, **leave the tab alone**: it is recoverable,
+not free.
+
+## 25. The read side and Claude, store by store
+
+1. The server's summary, for one store and for all:
+   ```sh
+   curl -s 'http://192.0.2.10:8790/api/v1/summary?vendor=target' | jq '{vendor, name, account_label, slots}'
+   curl -s 'http://192.0.2.10:8790/api/v1/summary?vendor=all' | jq '{freshness, stores: [.stores[] | {vendor, account_label}]}'
+   ```
+   A read with **no** `vendor` is still the v1 Safeway answer. The all-stores answer has a
+   combined `freshness` that is `ok` only when every store is.
+2. In Claude ([`mcp-setup.md`](mcp-setup.md), after the sidecar is updated), ask **"Anything
+   good this week?"** and then **"Anything good at Target this week?"**. Expect:
+   - any freshness warning first, store by store (a signed-out store, stale data);
+   - each deal names its store and the account label ("on the Circle account"), which is why the
+     label must be generic;
+   - at Target, a line saying Circle deals beyond the saved coupons apply at checkout on their
+     own, so a deal that is not saved can still come off the price;
+   - Target's saved-coupon slots in the Target block.
+3. Ask **"What did you clip at Target this week?"** (it should list saves, and say how many
+   offers were swapped out) and **"How often do I buy <something from a Target receipt>?"**. The
+   second should match `get_purchase_history` for `vendor` `target`.
+
+## 26. What to record for Part 2
+
+Write the answers down in one place (a new `Prompt:` issue is fine), with shapes and made-up
+values only:
+
+| # | Question | Answer to record |
+|---|---|---|
+| 18 | Upgrade | Did the migrations run (`schema_version` 3)? Did Safeway's run end `ok` afterwards? |
+| 19 | Target history | Did receipts arrive? Does `purchase_date` match the order page? Does `final_total_cents`? How many runs did the backfill take? Is the account pinned? |
+| 20 | Target saving | Slots filled against the popup and Target itself. Any failed save or unsave: HTTP status and message. What a repeated save or an already-removed unsave answers. Whether a used-up offer stays in the saved list. |
+| 21a | Lunardi's first run | The popup's last run status and every error line. |
+| 21b | AppCard session | Sign-in time, and the time of the first `signed_out` run. |
+| 21c | Sign-in modal | Did a signed-out appcard.com read as `signed_out`? If not, what the page showed. |
+| 21d | Deposit and bag lines | Their real names, and whether `is_non_product` is 1. |
+| 21e | Activate | Repeated activate and alcohol offer answers, if a clip failed. |
+| 22 | Isolation | Did a signed-out store leave the others `ok`? |
+| 23 | Fingerprint | Pinned for each store? If tested, did the mismatch stop only that store? |
+| 24 | Tab closed | Did the run finish, with a `session:` note? |
+| 25 | Claude | Did answers lead with freshness, name the store and account label, and say the Target Circle line? |
+
+The places that change when the answers do: Target's mapping in `extension/vendors/target-normalize.js`
+and `docs/target-api.md`; AppCard's in `extension/vendors/lunardis-normalize.js`,
+`extension/vendors/lunardis.js`, and `docs/appcard-api.md`; the non-product words in
+`server/coupon_clipper/nonproduct.py`.
+
+## If you need to undo a run
+
+Stop the service, put the step 1 copy (or the step 18 copy, for the v2 upgrade) back over the
+database, and start it again ([`deploy.md`](deploy.md) section 5). Safeway's clips and Lunardi's
+activations stay on the stores: there is no un-clip for them in this project. Target's saves can
+be removed by hand in the Target app; the extension unsaves only what it saved itself, and only
+as a swap. Remove the extension on `chrome://extensions` to stop further runs, and untick **Run
+automatically**, or turn a single store off in its options, if you only want to pause one.
