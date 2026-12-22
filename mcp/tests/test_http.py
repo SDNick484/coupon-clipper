@@ -213,7 +213,8 @@ async def test_the_request_to_the_server_carries_no_cloudflare_headers(app):
 
 
 @pytest.mark.anyio
-async def test_healthz_follows_the_servers_health(app):
+async def test_healthz_follows_the_servers_health(app, monkeypatch):
+    monkeypatch.setattr(remote, "HEALTH_CHECK_INTERVAL", 0)  # ask on every request, not every few seconds
     async with running(settings(app)) as base, httpx2.AsyncClient() as h:
         for path in ("/healthz", f"{http.DEFAULT_PATH}/healthz"):
             ok = await h.get(f"{base}{path}")
