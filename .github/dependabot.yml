@@ -1,0 +1,23 @@
+# Dependabot keeps the pinned action SHAs in .github/workflows/ and the dependency bounds in
+# mcp/pyproject.toml and server/pyproject.toml current. Weekly and grouped: at most one PR per
+# ecosystem on a Monday. The MCP server's shared bounds (mcp, pyjwt, uvicorn) follow
+# mcp-server-shared: take those bumps there first. The extension has no dependencies, so there is
+# no npm entry.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directories: ["/mcp", "/server"]
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      python:
+        patterns: ["*"]
