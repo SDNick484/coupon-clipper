@@ -24,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # hypothesis: the shared logsafe tests' property checks run instead of skipping.
-dev = ["pytest>=8", "anyio>=4", "ruff==0.17.6", "httpx2", "hypothesis>=6"]
+dev = ["pytest>=8", "anyio>=4", "ruff==0.17.8", "httpx2", "hypothesis>=6"]
 
 [tool.setuptools.dynamic]
 version = { attr = "coupon_clipper_mcp.__version__" }
