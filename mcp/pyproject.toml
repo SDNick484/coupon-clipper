@@ -17,8 +17,8 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "mcp>=2.3,<3",
-    "pyjwt[crypto]>=2.10",   # verifying Cloudflare Access assertions (remote.py)
+    "mcp>=2.4,<3",
+    "pyjwt[crypto]>=2.15",   # verifying Cloudflare Access assertions (remote.py)
     "uvicorn>=0.31",         # the HTTP transport (remote.py)
 ]
 
