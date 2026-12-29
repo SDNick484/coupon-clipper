@@ -93,7 +93,7 @@ sha256sum -c /tmp/conf.sha >/dev/null || fail "third run changed a config"
 ok "a run with nothing missing leaves both configs byte-identical"
 
 # The server answers.
-su -s /bin/sh -c "exec /opt/coupon-clipper/venv/bin/waitress-serve --host=127.0.0.1 --port=${port_before} --call coupon_clipper.app:create_app" coupon-clipper >/tmp/server.log 2>&1 &
+su -s /bin/sh -c "exec /opt/coupon-clipper/venv/bin/python -I -m waitress --host=127.0.0.1 --port=${port_before} --call coupon_clipper.app:create_app" coupon-clipper >/tmp/server.log 2>&1 &
 server_pid=$!
 up=0
 i=0
@@ -111,7 +111,10 @@ done
 	fail "/healthz did not answer"
 }
 grep -q '"status":"ok"' /tmp/healthz.json || fail "/healthz said: $(cat /tmp/healthz.json)"
-ok "waitress serves /healthz on loopback"
+# No git in this container, so the installer could not know the commit: no stamp, and no `commit`.
+[ ! -e /opt/coupon-clipper/COMMIT ] || fail "the installer stamped a commit it cannot know"
+if grep -q commit /tmp/healthz.json; then fail "/healthz reports a commit without a COMMIT file: $(cat /tmp/healthz.json)"; fi
+ok "waitress serves /healthz on loopback, without a commit when the installer had no git"
 
 # The sidecar starts the way its init script starts it: settings read as root from its config,
 # only the exported names passed on, run as its own user.

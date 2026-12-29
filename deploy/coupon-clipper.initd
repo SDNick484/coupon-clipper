@@ -1,8 +1,8 @@
 #!/sbin/openrc-run
 # shellcheck shell=sh disable=SC2034
 # OpenRC service for the Coupon Clipper server. Installed to /etc/init.d/coupon-clipper by
-# deploy/setup-coupon-clipper.sh, which overwrites it on every run (it is code, not config).
-# Settings come from /etc/conf.d/coupon-clipper.
+# deploy/setup-coupon-clipper.sh, or by ha-deploy's release mode (deploy/app.toml). Both overwrite
+# it (it is code, not config). Settings come from /etc/conf.d/coupon-clipper.
 
 name="coupon-clipper"
 description="Coupon Clipper server (Flask under waitress)"
@@ -12,6 +12,13 @@ description="Coupon Clipper server (Flask under waitress)"
 : "${COUPON_CLIPPER_THREADS:=4}"
 
 prefix="/opt/coupon-clipper"
+# Under ha-deploy the code is the release that `current` points at. After a plain install it is in
+# the prefix itself.
+if [ -e "${prefix}/current" ]; then
+	release="${prefix}/current"
+else
+	release="${prefix}"
+fi
 logdir="/var/log/coupon-clipper"
 
 supervisor="supervise-daemon"
@@ -19,9 +26,13 @@ respawn_delay=3
 respawn_max=10
 respawn_period=60
 
-command="${prefix}/venv/bin/waitress-serve"
+# Never venv/bin/waitress-serve: a console script's first line is the path the venv was built at, and
+# a release is built somewhere else.
+command="${release}/venv/bin/python"
+# -I: isolated mode. Without it `python -m` looks for modules in the working directory first, and
+# that is the data directory, which the service can write.
 # The body limit sits above the app's own 4 MiB ceiling so Flask answers with its own error.
-command_args="--host=${COUPON_CLIPPER_BIND} --port=${COUPON_CLIPPER_PORT} --threads=${COUPON_CLIPPER_THREADS} --max-request-body-size=8388608 --call coupon_clipper.app:create_app"
+command_args="-I -m waitress --host=${COUPON_CLIPPER_BIND} --port=${COUPON_CLIPPER_PORT} --threads=${COUPON_CLIPPER_THREADS} --max-request-body-size=8388608 --call coupon_clipper.app:create_app"
 command_user="coupon-clipper:coupon-clipper"
 directory="/var/lib/coupon-clipper"
 output_log="${logdir}/coupon-clipper.log"
@@ -34,4 +45,16 @@ depend() {
 
 start_pre() {
 	checkpath --directory --owner coupon-clipper:coupon-clipper --mode 0750 "${logdir}"
+}
+
+# The MCP sidecar restarts with the server. It is not `need coupon-clipper` in the sidecar's own
+# script because a deployer that rolls back stops this service first and starts it again later:
+# OpenRC would stop the sidecar too, and nothing would start it again. A sidecar that is not
+# running stays that way. env -i: nothing exported from this service's settings reaches it.
+start_post() {
+	if rc-service coupon-clipper-mcp status >/dev/null 2>&1; then
+		env -i PATH="${PATH}" rc-service --nodeps coupon-clipper-mcp restart ||
+			ewarn "coupon-clipper-mcp did not restart; see /var/log/coupon-clipper-mcp.log"
+	fi
+	return 0
 }

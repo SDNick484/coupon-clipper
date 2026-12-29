@@ -145,16 +145,10 @@ def test_unknown_paths_through_the_tunnel_are_refused_before_routing(api):
     assert api.get("/no-such-page", via="tunnel").status_code == 404
 
 
-def test_healthz_is_behind_the_rule(api):
-    assert api.get("/healthz").status_code == 200
-    assert api.get("/healthz", via="tunnel").status_code == 200
-    assert api.get("/healthz", via="tunnel", jwt=None).status_code == 401
-    assert api.get("/healthz", via="outside").status_code == 401
-
-
 @pytest.mark.parametrize(
     "path",
     [
+        "/api/v1/schema-version",
         "/api/v1/fingerprint-salt?vendor=target",
         "/api/v1/summary?vendor=all",
         "/api/v1/deals?vendor=target",
@@ -163,7 +157,7 @@ def test_healthz_is_behind_the_rule(api):
         "/?vendor=all",
     ],
 )
-def test_store_routes_are_behind_the_rule(api, path):
+def test_routes_are_behind_the_rule(api, path):
     assert api.get(path).status_code == 200
     assert api.get(path, via="tunnel").status_code == 200
     assert api.get(path, via="tunnel", jwt=None).status_code == 401
@@ -199,8 +193,9 @@ def test_trusted_addresses(remote, trusted):
 def test_default_trusted_networks_are_loopback_only(build_app, make_api):
     settings = config.load_settings()
     api = make_api(build_app(TRUSTED_NETWORKS=settings["COUPON_CLIPPER_TRUSTED_NETWORKS"]))
-    assert api.get("/healthz").status_code == 401  # LAN_ADDR is not trusted by default
-    loopback = api.client.get("/healthz", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    # LAN_ADDR is not trusted by default
+    assert api.get("/api/v1/schema-version").status_code == 401
+    loopback = api.client.get("/api/v1/schema-version", environ_base={"REMOTE_ADDR": "127.0.0.1"})
     assert loopback.status_code == 200
 
 
@@ -210,8 +205,8 @@ def test_default_trusted_networks_are_loopback_only(build_app, make_api):
 @pytest.mark.parametrize("missing", ["CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD"])
 def test_tunnel_is_refused_when_access_is_not_configured(build_app, make_api, missing):
     api = make_api(build_app(**{missing: None}))
-    assert api.get("/healthz", via="tunnel").status_code == 403
-    assert api.get("/healthz").status_code == 200
+    assert api.get("/api/v1/schema-version", via="tunnel").status_code == 403
+    assert api.get("/api/v1/schema-version").status_code == 200
 
 
 def test_production_key_source_reads_team_certs(build_app, make_api, access_key, monkeypatch):
@@ -222,7 +217,7 @@ def test_production_key_source_reads_team_certs(build_app, make_api, access_key,
 
     monkeypatch.setattr(source, "fetch_data", lambda: {"keys": [access_key.jwk()]})
     api = make_api(app)
-    assert api.get("/healthz", via="tunnel").status_code == 200
+    assert api.get("/api/v1/schema-version", via="tunnel").status_code == 200
 
 
 def test_unreachable_certs_endpoint_is_refused(build_app, make_api, monkeypatch):
@@ -234,8 +229,8 @@ def test_unreachable_certs_endpoint_is_refused(build_app, make_api, monkeypatch)
 
     monkeypatch.setattr(source, "fetch_data", unreachable)
     api = make_api(app)
-    assert api.get("/healthz", via="tunnel").status_code == 403
-    assert api.get("/healthz").status_code == 200
+    assert api.get("/api/v1/schema-version", via="tunnel").status_code == 403
+    assert api.get("/api/v1/schema-version").status_code == 200
 
 
 @pytest.mark.parametrize(

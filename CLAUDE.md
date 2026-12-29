@@ -64,6 +64,18 @@ node --test 'extension/**/*.test.js'           # Node 22 or newer, no npm instal
   write tool.
 - **A new sidecar setting:** `deploy/coupon-clipper-mcp.confd`, the export list in
   `deploy/coupon-clipper-mcp.initd`, and the settings table in `docs/mcp-setup.md`.
+- **Anything `/healthz` answers, or a route answered without a login:** `/healthz` is the only one
+  (`PUBLIC_ENDPOINTS` in `server/coupon_clipper/auth.py`) and gives `status` and `commit`, no more.
+  A change there is a security decision: `server/tests/test_health.py`, `docs/api.md`, and the PR
+  description say what an anonymous caller now sees.
+- **How the server is built, started, or installed:** the installer
+  (`deploy/setup-coupon-clipper.sh`) and the release build (`deploy/release/build.sh`) install the
+  same packages, and `deploy/coupon-clipper.initd` serves both layouts. A new system package goes in
+  the installer and in `deploy/app.toml`; a new file in `deploy/` goes in the manifest's
+  `ignore_paths` unless a release needs it. `server/tests/test_release.py` checks these, and
+  `deploy/release/rehearse.sh` (CI job `release`) runs them with the real deployer.
+- **A renamed CI job:** the `checks=` names in the README's registry line and in
+  `deploy/release/rehearse.sh`, and the owner's registry on the host.
 - **The non-product rule** lives only in `server/coupon_clipper/nonproduct.py`, with its
   tests.
 

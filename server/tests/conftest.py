@@ -3,11 +3,11 @@
 Every value here is synthetic: RFC 5737 addresses, example.com hosts, a locally generated key.
 
     def test_something(api, db):
-        assert api.get("/healthz").status_code == 200                       # from the LAN
-        assert api.get("/healthz", via="tunnel").status_code == 200         # valid Access JWT
-        assert api.get("/healthz", via="tunnel", jwt=None).status_code == 401
-        token = api.make_jwt(email=None, common_name="abc.access")           # service token
-        assert api.get("/healthz", via="tunnel", jwt=token).status_code == 200
+        assert api.get("/api/v1/clips").status_code == 200                       # from the LAN
+        assert api.get("/api/v1/clips", via="tunnel").status_code == 200         # valid Access JWT
+        assert api.get("/api/v1/clips", via="tunnel", jwt=None).status_code == 401
+        token = api.make_jwt(email=None, common_name="abc.access")                # service token
+        assert api.get("/api/v1/clips", via="tunnel", jwt=token).status_code == 200
 """
 
 from __future__ import annotations

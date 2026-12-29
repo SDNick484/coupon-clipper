@@ -15,6 +15,10 @@
 # /etc/conf.d/coupon-clipper-mcp. It starts only once that file names a public host and its
 # Cloudflare Access settings.
 #
+# On a host where ha-deploy deploys the server (/opt/coupon-clipper/current exists; see "Continuous
+# deployment" in README.md) it leaves the server's code, init script, database, and service alone:
+# it only appends missing conf.d keys and installs or upgrades the sidecar.
+#
 # --no-start installs everything but neither enables nor starts a service (used by CI).
 
 set -eu
@@ -25,6 +29,8 @@ DEFAULT_PORT=8790
 DEFAULT_MCP_PORT=8830
 PORT_SCAN_SPAN=40
 MCP_APP="coupon-clipper-mcp"
+REPO="SDNick484/coupon-clipper"
+# deploy/release/build.sh pins the same version.
 WAITRESS_SPEC="waitress>=3,<4"
 
 : "${CC_PREFIX:=/opt/${APP}}"
@@ -55,6 +61,21 @@ cleanup() {
 	if [ -n "${TMP_DIR}" ]; then
 		rm -rf "${TMP_DIR}"
 	fi
+}
+
+# Does ha-deploy deploy the server here? A dangling link counts: the deployer still owns it.
+is_adopted() {
+	[ -e "${CC_PREFIX}/current" ] || [ -L "${CC_PREFIX}/current" ]
+}
+
+# stamp_commit PREFIX: write the commit being installed to PREFIX/COMMIT, for /healthz (commit.sh is
+# shared with the sibling MCP servers). Only known when git is here and SRC_DIR is a checkout;
+# otherwise the stamp is removed. Call it only after pip succeeded.
+stamp_commit() {
+	# shellcheck disable=SC1091
+	. "${SRC_DIR}/mcp/deploy/alpine/commit.sh"
+	_pinned=$(commit_source "${SRC_DIR}" "${REPO}")
+	write_commit "$1" "$(printf '%s\n' "${_pinned}" | sed -n 2p)" "${REPO}"
 }
 
 # A value that is safe to write inside double quotes in a conf.d file.
@@ -289,6 +310,7 @@ install_code() {
 	"${VENV}/bin/pip" install --quiet --no-cache-dir --upgrade "${WAITRESS_SPEC}" "${TMP_DIR}/server"
 	# The version number may not change between commits, so reinstall the code itself.
 	"${VENV}/bin/pip" install --quiet --no-cache-dir --force-reinstall --no-deps "${TMP_DIR}/server"
+	stamp_commit "${CC_PREFIX}"
 }
 
 load_instance_values() {
@@ -434,14 +456,7 @@ install_mcp_code() {
 	cp -R "${SRC_DIR}/mcp/src" "${TMP_DIR}/mcp/src"
 	"${MCP_VENV}/bin/pip" install --quiet --no-cache-dir --upgrade "${TMP_DIR}/mcp"
 	"${MCP_VENV}/bin/pip" install --quiet --no-cache-dir --force-reinstall --no-deps "${TMP_DIR}/mcp"
-
-	# The commit installed, for the sidecar's /healthz (shared with the sibling MCP servers). Only
-	# known when git is here and the checkout is one; otherwise the stamp is removed.
-	# shellcheck disable=SC1091
-	. "${SRC_DIR}/mcp/deploy/alpine/commit.sh"
-	_pinned=$(commit_source "${SRC_DIR}" SDNick484/coupon-clipper)
-	_commit=$(printf '%s\n' "${_pinned}" | sed -n 2p)
-	write_commit "${MCP_PREFIX}" "${_commit}" SDNick484/coupon-clipper
+	stamp_commit "${MCP_PREFIX}"
 }
 
 # clear_conf_values: forget every CC_VALUE_<KEY> an earlier merge_conf call used, so the server's
@@ -582,7 +597,7 @@ main() {
 		case ${_arg} in
 		--no-start) _start=0 ;;
 		-h | --help)
-			sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+			sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
 			return 0
 			;;
 		*) die "unknown argument: ${_arg}" ;;
@@ -595,13 +610,19 @@ main() {
 	install_packages
 	ensure_user
 	ensure_dirs
-	ensure_venv "${VENV}"
-	install_code
-	install_conf
-	install_initd
-	run_migrations
-	if [ "${_start}" = 1 ]; then
-		start_service
+	if is_adopted; then
+		log "The server is deployed by ha-deploy (${CC_PREFIX}/current): leaving its code, init script,"
+		log "database, and service alone"
+		install_conf
+	else
+		ensure_venv "${VENV}"
+		install_code
+		install_conf
+		install_initd
+		run_migrations
+		if [ "${_start}" = 1 ]; then
+			start_service
+		fi
 	fi
 	# After the server is up, so a sidecar problem leaves an upgraded, running server behind.
 	install_mcp
