@@ -134,7 +134,9 @@ mcp_answers() {
 	su -s /bin/sh -c "cd / && $MCP_PREFIX/venv/bin/python -I -c 'import sys; from coupon_clipper_mcp.client import CouponClipperClient as C; assert \"freshness\" in C(sys.argv[1]).get(\"/api/v1/summary\")' ${HEALTH%/healthz}" $MCP ||
 		fail "$1: the sidecar's user could not read the server's summary"
 	pid=$(mcp_pid)
-	[ -n "$pid" ] && [ "$pid" != "$MCP_PID" ] || fail "$1: the sidecar did not restart with the server (pid '$pid')"
+	if [ -z "$pid" ] || [ "$pid" = "$MCP_PID" ]; then
+		fail "$1: the sidecar did not restart with the server (pid '$pid')"
+	fi
 	MCP_PID=$pid
 }
 # What is in DEST, as one line: "current releases " once the plain install's files are gone.
