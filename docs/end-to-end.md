@@ -604,10 +604,10 @@ refuses as an unknown store.
    ([`deploy.md`](deploy.md) section 5). It keeps every conf.d value and the data.
 3. Check the server:
    ```sh
-   curl -s http://192.0.2.10:8790/healthz
+   curl -s http://192.0.2.10:8790/api/v1/schema-version
    sqlite3 -readonly /var/lib/coupon-clipper/coupon-clipper.db "select vendor, name from vendors;"
    ```
-   Expect `{"status": "ok", "schema_version": 3}` and three vendors: `safeway`, `target`, and
+   Expect `{"schema_version": 3}` and three vendors: `safeway`, `target`, and
    `lunardis`. Safeway's data is untouched: the server answers a read with no `vendor` exactly
    as v1 did.
 4. Update the extension ([`extension-install.md`](extension-install.md) section 1), and press

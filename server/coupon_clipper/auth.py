@@ -1,6 +1,6 @@
 """LAN versus Cloudflare Access authentication (design section 6.5, Auth).
 
-The rule, applied to every request before routing:
+The rule, applied to every request before it reaches a view:
 
 * A request is **from the tunnel** when it carries a header that Cloudflare's edge sets on
   every proxied request (``Cf-Ray``, ``Cf-Connecting-Ip``) or an Access assertion. cloudflared
@@ -10,6 +10,9 @@ The rule, applied to every request before routing:
 * Everything else needs a valid Access JWT in ``Cf-Access-Jwt-Assertion``: RS256, signed by a
   key from the team's ``/cdn-cgi/access/certs``, with our AUD tag and the team as issuer. Both
   email one-time PIN sessions (``email`` claim) and service tokens (``common_name`` claim) pass.
+
+One route is exempt: a GET (or HEAD) of ``/healthz`` answers anyone, because the deployer that
+checks which commit is running has no login (``PUBLIC_ENDPOINTS``; see ``health``).
 
 The result is stored as ``g.identity``; ``current_identity()`` returns it.
 """
@@ -30,6 +33,9 @@ log = logging.getLogger(__name__)
 ASSERTION_HEADER = "Cf-Access-Jwt-Assertion"
 # Set by Cloudflare's edge on every request it proxies; a client cannot remove them.
 TUNNEL_HEADERS = ("Cf-Ray", "Cf-Connecting-Ip", ASSERTION_HEADER)
+# The endpoints answered without a login. Each one tells an anonymous caller something, so adding
+# to this set is a security decision: health.healthz gives its status and the commit, no more.
+PUBLIC_ENDPOINTS = frozenset({"health.healthz"})
 CLOCK_LEEWAY_SECONDS = 30
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -155,7 +161,14 @@ def current_identity() -> Identity:
     return g.identity
 
 
+def is_public(req: Request) -> bool:
+    """Is this a read of a public endpoint? An unknown path or another method never is."""
+    return req.method in ("GET", "HEAD") and req.endpoint in PUBLIC_ENDPOINTS
+
+
 def _enforce() -> Response | None:
+    if is_public(request):
+        return None
     try:
         g.identity = authenticate(request)
     except AuthError as exc:
@@ -166,7 +179,7 @@ def _enforce() -> Response | None:
 
 
 def init_app(app: Flask) -> None:
-    """Check every request, on every blueprint, before it reaches a view."""
+    """Check every request but ``PUBLIC_ENDPOINTS``, on every blueprint, before its view."""
     team_domain = app.config.get("CF_ACCESS_TEAM_DOMAIN")
     key_source = app.config.get("ACCESS_KEY_SOURCE")
     if key_source is None and team_domain:

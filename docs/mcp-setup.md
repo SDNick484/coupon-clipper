@@ -90,6 +90,10 @@ A re-run reinstalls the code, refreshes the init script, appends any missing con
 the sidecar if it is running. It never rewrites a value you set. The log is
 `/var/log/coupon-clipper-mcp.log`.
 
+The server's init script restarts a running sidecar whenever the server starts. The installer is
+also how the sidecar is upgraded on a host where ha-deploy deploys the server (README, "Continuous
+deployment"): there a re-run touches the sidecar and leaves the server alone.
+
 ### 2.1 Settings (`/etc/conf.d/coupon-clipper-mcp`)
 
 The file is `0640 root:root`. OpenRC reads it as root, and the init script passes only the settings

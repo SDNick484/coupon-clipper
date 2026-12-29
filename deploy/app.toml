@@ -1,0 +1,45 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL (the port is the host's own) and the pins this file must stay inside are in the deploy
+# host's registry. deploy/release/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and
+# rollback with it; server/tests/test_release.py checks it offline.
+schema = 1
+service_user = "coupon-clipper"
+# The server only. The MCP sidecar, coupon-clipper-mcp, stays with the installer: it has its own
+# user, venv, and config, and a manifest has one service user. It runs nothing from a release (it
+# reaches the server over HTTP), and the server's init script restarts it with the server.
+services = ["coupon-clipper"]
+# python3 builds and runs the venv: Alpine's python3 carries ensurepip, so `python3 -m venv` gets
+# its own pip, and every compiled dependency ships a musl wheel. The rest of the installer's list is
+# for the installer itself: py3-pip, iproute2-ss (its port check), and openrc.
+apk_packages = ["python3"]
+# The SQLite database. Snapshotted before every deploy and put back after a failed one.
+data_dirs = ["/var/lib/coupon-clipper"]
+build = ["sh", "deploy/release/build.sh"]
+# Changes to these alone do not change what the server runs, so they need no deploy. The extension
+# is loaded in the browser, and the sidecar (mcp and its files here) is upgraded by the installer.
+ignore_paths = [
+    ".github",
+    ".gitignore",
+    "CLAUDE.md",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "deploy/coupon-clipper-mcp.confd",
+    "deploy/coupon-clipper-mcp.initd",
+    "deploy/coupon-clipper.confd",
+    "deploy/deploy.env.example",
+    "deploy/rehearse-in-alpine.sh",
+    "deploy/release/rehearse.sh",
+    "deploy/setup-coupon-clipper.sh",
+    "deploy/test-installer.sh",
+    "docs",
+    "extension",
+    "mcp",
+    "server/tests",
+]
+
+# No migrate: the server brings its database up to date when it starts (db.init_app), and refuses
+# one that is newer than its code.
+[init_scripts]
+coupon-clipper = "deploy/coupon-clipper.initd"

@@ -125,3 +125,20 @@ jobs:
       # and the data, for the server and the MCP sidecar. See deploy/rehearse-in-alpine.sh.
       - name: Rehearse install and upgrade
         run: docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" sh /src/deploy/rehearse-in-alpine.sh
+
+  # ha-deploy deploys only commits whose checks passed, so this job is what keeps a broken build
+  # script, init script, or manifest off the app host. It has no `name:`, because the deployer's
+  # registry waits for a check called `release`.
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # The whole history: the deployer fetches from this clone, and git refuses a shallow one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # A real adopt, deploy, and rollback with the pinned deployer, on the app host's Alpine
+      # release. See deploy/release/rehearse.sh.
+      - name: Rehearse adopt, deploy, and rollback
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/release/rehearse.sh

@@ -50,7 +50,7 @@ Walmart, and Walgreens, are out of scope for now (v2 design sections 2 and 9).
 server/                     Flask app, Python 3.12 or 3.14, package coupon_clipper
   coupon_clipper/
     app.py                  app factory; registers one blueprint per area
-    auth.py                 LAN versus Cloudflare Access rule, applied to every request
+    auth.py                 LAN versus Cloudflare Access rule, for every route but /healthz
     config.py               settings from the environment and /etc/conf.d/coupon-clipper
     db.py                   SQLite connections and PRAGMA user_version migrations
     migrations/NNNN_*.sql   the schema, one numbered file per change
@@ -61,7 +61,7 @@ server/                     Flask app, Python 3.12 or 3.14, package coupon_clipp
     save_plan.py            POST /api/v1/save-plan: which Target offers to save
     scoring.py              deal and bonus scores
     read.py                 the read API and the status page
-    health.py               GET /healthz
+    health.py               GET /healthz (no login: status and commit) and the schema version
   tests/                    pytest; conftest.py holds the shared fixtures
 extension/                  Chrome extension, Manifest V3, plain JavaScript modules, no build step
   manifest.json             permissions: alarms, storage, scripting, webRequest (observe only),
@@ -88,6 +88,9 @@ mcp/                        read-only MCP sidecar, Python 3.12 or 3.14, package 
   scripts/sync_shared.py    writes (--update) or checks (--check) the synced copies
   tests/                    pytest
 deploy/                     installer, OpenRC scripts, and conf.d templates for both services
+  app.toml                  the manifest ha-deploy's release mode reads (server only)
+  release/build.sh          builds one release, without root
+  release/rehearse.sh       a real adopt, deploy, and rollback in a container (CI job `release`)
 docs/api.md                 every HTTP route and the auth rule
 docs/deploy.md              installing on the app host, tunnel and Access, the extension's address
 docs/extension-install.md   loading the extension on Gentoo and Windows 11, per-store sign-in
@@ -161,7 +164,8 @@ sh deploy/setup-coupon-clipper.sh
 
 It installs the system packages (Python, `iproute2-ss`, OpenRC), creates the `coupon-clipper`
 system user, builds a virtualenv in `/opt/coupon-clipper/venv`, installs the server and
-[waitress](https://docs.pylonsproject.org/projects/waitress/) into it, creates
+[waitress](https://docs.pylonsproject.org/projects/waitress/) into it, writes the installed commit
+to `/opt/coupon-clipper/COMMIT` (when git is there to name it), creates
 `/var/lib/coupon-clipper` and `/etc/conf.d/coupon-clipper`, installs
 `/etc/init.d/coupon-clipper`, runs the migrations, enables the service, starts it, and checks
 `/healthz`. Pass `--no-start` to stop short of enabling and starting the service.
@@ -201,6 +205,64 @@ installer's syntax, shellcheck, and config-merge checks anywhere, and CI also in
 an Alpine container (`deploy/rehearse-in-alpine.sh`) and checks the second run kept every value,
 for the server and for the sidecar.
 
+## Continuous deployment
+
+The installer is how the server gets onto a host. After that,
+[ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode can deploy every green merge to
+`main` by itself, and roll it back. It reads the manifest `deploy/app.toml`, builds each commit
+without root (`deploy/release/build.sh`) into `/opt/coupon-clipper/releases/<commit>`, copies
+`/var/lib/coupon-clipper` to a snapshot, points `/opt/coupon-clipper/current` at the new release,
+and restarts the service. If `/healthz` does not then report the new commit, it puts the previous
+release and the snapshot back. The init script runs the code in `current` when that exists, and the
+installer's virtualenv otherwise; settings stay in `/etc/conf.d/coupon-clipper` either way.
+
+What it needs: Alpine with OpenRC, ha-deploy installed on the host, and one line in its
+registry, `/etc/ha-deploy/projects.conf`. `<port>` is the host's own `COUPON_CLIPPER_PORT`:
+
+```
+coupon-clipper name="Coupon Clipper" mode=release repo=<owner>/coupon-clipper src=/srv/apps/coupon-clipper dest=/opt/coupon-clipper service=coupon-clipper user=coupon-clipper health=http://127.0.0.1:<port>/healthz checks="release,Installer in alpine:3.22,Installer in alpine:3.24"
+```
+
+`checks=` takes the names GitHub shows for the checks. A name CI does not have is waited for
+forever, so change the line when a name in `.github/workflows/ci.yml` changes.
+
+To hand a server that the installer set up to ha-deploy, once:
+
+1. Merge the change that adds `deploy/app.toml`, and wait for CI on `main`.
+2. As `deploy`: `git clone https://github.com/<owner>/coupon-clipper.git /srv/apps/coupon-clipper`.
+3. As root: `vim /etc/ha-deploy/projects.conf` and add the line above, with this host's port.
+4. Check the manifest against that line, then reload:
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy manifest-check /srv/apps/coupon-clipper/deploy/app.toml --project coupon-clipper'
+   rc-service ha-deploy reload
+   ```
+5. Run the installer once more, as root, from the checkout you install from, after a `git pull` to
+   that `main`. The commit that is adopted has to contain `deploy/app.toml`, and the server now
+   reports which one it is. Then adopt it, and watch each step:
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy adopt coupon-clipper'
+   ```
+   If the server reports no commit (the installer had no git), add `--sha <the commit now installed>`.
+   A step that fails stops there, undoes nothing, and prints what to put back.
+6. Check that `wget -qO- http://127.0.0.1:<port>/healthz` shows the commit, and that
+   `rc-update show default` still lists `coupon-clipper`.
+7. Later, when it has run from `current` for a while, remove what the installer left beside
+   `releases/` and `current`: `rm -r /opt/coupon-clipper/venv /opt/coupon-clipper/COMMIT`.
+
+From then on:
+
+- **The sidecar stays with the installer.** `coupon-clipper-mcp` has its own user and virtualenv and
+  runs nothing from a release, so a deploy does not upgrade it. The server's init script restarts it
+  with the server. After a change under `mcp/`, pull a checkout and run
+  `sh deploy/setup-coupon-clipper.sh` as root: once `current` exists, the installer leaves the
+  server's code, init script, database, and service alone, and only adds missing settings and
+  upgrades the sidecar.
+- **The `coupon-clipper` command** is
+  `/opt/coupon-clipper/current/venv/bin/python -m coupon_clipper.cli`, run as the service user. The
+  scripts in a release's `venv/bin` do not run, because they name the path it was built at.
+- **The rehearsal** runs all of this with the real deployer in a container, from a full clone:
+  `docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/release/rehearse.sh`.
+
 ## The MCP sidecar
 
 `coupon-clipper-mcp` gives Claude four read-only tools (`get_trip_summary`, `get_deals`,
@@ -235,6 +297,8 @@ deliberate account change, clear the pin on the app host, as the service user:
 su -s /bin/sh coupon-clipper -c '/opt/coupon-clipper/venv/bin/coupon-clipper repin --vendor target'
 ```
 
+On a host where ha-deploy deploys the server, use
+`/opt/coupon-clipper/current/venv/bin/python -m coupon_clipper.cli repin --vendor target` instead.
 The next run pins the account it sees. No HTTP route changes a pin.
 
 ## License

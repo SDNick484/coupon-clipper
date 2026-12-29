@@ -52,6 +52,7 @@ async def public_key(_token: str) -> object:
 class FakeApp(BaseHTTPRequestHandler):
     seen: list[tuple[str, str, dict[str, str]]] = []
     healthy = True
+    health_body: dict[str, str] = {"status": "ok"}
 
     def log_message(self, *args: object) -> None:
         pass
@@ -67,7 +68,7 @@ class FakeApp(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - http.server's naming
         self.seen.append(("GET", self.path, dict(self.headers)))
         if self.path == "/healthz":
-            self._json(200 if self.healthy else 503, {"status": "ok" if self.healthy else "down"})
+            self._json(200 if self.healthy else 503, self.health_body if self.healthy else {"status": "down"})
         elif self.path.startswith("/api/v1/summary"):
             freshness = {"ok": True, "stale": False, "warnings": []}
             self._json(200, {"vendor": "safeway", "top_deals": [], "basket_offers": [], "freshness": freshness})
@@ -83,7 +84,7 @@ class FakeApp(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def app() -> Iterator[str]:
-    FakeApp.seen, FakeApp.healthy = [], True
+    FakeApp.seen, FakeApp.healthy, FakeApp.health_body = [], True, {"status": "ok"}
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeApp)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -222,6 +223,23 @@ async def test_healthz_follows_the_servers_health(app, monkeypatch):
         FakeApp.healthy = False
         down = await h.get(f"{base}/healthz")
         assert (down.status_code, down.json()["status"]) == (503, "degraded")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("body", [{"status": "ok"}, {"status": "ok", "commit": "0123456789abcdef" * 2 + "01234567"}])
+async def test_healthz_needs_only_a_200_from_the_servers_healthz(app, monkeypatch, body):
+    """The two answers the server's /healthz gives (with and without its COMMIT file). It no longer has
+    ``schema_version``; the sidecar never read it, and never passes the server's commit off as its own."""
+    monkeypatch.setattr(remote, "HEALTH_CHECK_INTERVAL", 0)
+    monkeypatch.setenv(remote.COMMIT_FILE_ENV, "/nonexistent/COMMIT")
+    FakeApp.health_body = body
+    async with running(settings(app)) as base, httpx2.AsyncClient() as h:
+        resp = await h.get(f"{base}/healthz")
+    assert (resp.status_code, resp.json()["status"]) == (200, "ok")
+    assert "commit" not in resp.json()
+    [(method, path, headers)] = FakeApp.seen
+    assert (method, path) == ("GET", "/healthz")
+    assert not {k.lower() for k in headers} & {"authorization", "cf-access-jwt-assertion"}  # it needs no login
 
 
 def test_server_healthy_is_false_when_nothing_answers():

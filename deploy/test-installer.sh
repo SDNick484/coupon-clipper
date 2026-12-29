@@ -18,14 +18,14 @@ fail() {
 ok() { printf 'ok: %s\n' "$*"; }
 
 # 1. Syntax and shellcheck.
-for f in setup-coupon-clipper.sh test-installer.sh rehearse-in-alpine.sh; do
+for f in setup-coupon-clipper.sh test-installer.sh rehearse-in-alpine.sh release/build.sh release/rehearse.sh; do
 	sh -n "${HERE}/${f}" || fail "sh -n ${f}"
 done
 for f in coupon-clipper.initd coupon-clipper-mcp.initd; do
 	sh -n "${HERE}/${f}" || fail "sh -n ${f}"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-	shellcheck "${HERE}/setup-coupon-clipper.sh" "${HERE}/test-installer.sh" "${HERE}/rehearse-in-alpine.sh" "${HERE}/coupon-clipper.initd" "${HERE}/coupon-clipper-mcp.initd" ||
+	shellcheck "${HERE}/setup-coupon-clipper.sh" "${HERE}/test-installer.sh" "${HERE}/rehearse-in-alpine.sh" "${HERE}/release/build.sh" "${HERE}/release/rehearse.sh" "${HERE}/coupon-clipper.initd" "${HERE}/coupon-clipper-mcp.initd" ||
 		fail "shellcheck"
 	ok "shellcheck clean"
 else
@@ -142,6 +142,14 @@ prefix_len=$(wc -c <"${WORK}/mcpconf.before")
 head -c "${prefix_len}" "${MCPCONF}" | cmp -s - "${WORK}/mcpconf.before" || fail "existing sidecar config bytes were modified"
 ok "sidecar config: own values, no leak from the server's, upgrade keeps edits"
 
+# On a host that ha-deploy deploys to, the installer must know the server is not its own.
+CC_PREFIX="${WORK}/opt"
+mkdir -p "${CC_PREFIX}"
+if is_adopted; then fail "a plain install was taken for an adopted one"; fi
+ln -s releases/none "${CC_PREFIX}/current"
+is_adopted || fail "a current link was not taken for an adopted install"
+ok "an install that ha-deploy adopted is recognized"
+
 # Values that could break out of the quotes are refused.
 if (check_safe_value K 'a"b') 2>/dev/null; then fail "double quote accepted"; fi
 # shellcheck disable=SC2016
@@ -165,7 +173,7 @@ if (pick_free_port MCP_HTTP_PORT eighty 8830 8790) >/dev/null 2>&1; then fail "a
 ok "sidecar port is free and distinct from the server's"
 
 # The template and example must not carry real instance values.
-if grep -En '192\.168\.' "${HERE}"/* >/dev/null 2>&1; then
+if grep -rEn '192\.168\.' "${HERE}" >/dev/null 2>&1; then
 	fail "a private address or hostname is in deploy/"
 fi
 ok "no private values in deploy/"

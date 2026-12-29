@@ -57,9 +57,9 @@ vim /etc/conf.d/coupon-clipper
 rc-service coupon-clipper restart
 ```
 
-Then, from the laptop or desktop on the same LAN, open `http://192.0.2.10:8790/healthz` (your
-address and port) in Chrome. You should see the JSON. `http://192.0.2.10:8790/` shows the status
-page. If the connection is refused or times out, the bind address is `127.0.0.1` in conf.d, or a
+Then, from the laptop or desktop on the same LAN, open `http://192.0.2.10:8790/` (your address
+and port) in Chrome. You should see the status page. (`/healthz` is no test of this: it answers
+anyone.) If the connection is refused or times out, the bind address is `127.0.0.1` in conf.d, or a
 firewall on the app host is in the way. If you get JSON with a 401 or 403 error instead, your
 machine's address is not inside `COUPON_CLIPPER_TRUSTED_NETWORKS`.
 
@@ -75,6 +75,9 @@ su -s /bin/sh coupon-clipper -c '/opt/coupon-clipper/venv/bin/coupon-clipper imp
   --receipts /var/tmp/export/receipts.csv --line-items /var/tmp/export/line_items.csv'
 rm -r /var/tmp/export
 ```
+
+On a host where ha-deploy deploys the server, the command is
+`/opt/coupon-clipper/current/venv/bin/python -m coupon_clipper.cli import-csv ...` instead.
 
 Real exports never go into the repo. `end-to-end.md` check 1 includes a test that the export's
 receipt IDs and the live site's receipt IDs are the same kind, which the import relies on.
@@ -125,12 +128,14 @@ the safe default. To let the extension use the public name:
    Service Auth policy is refused at the edge.
 4. Test from any machine, with your own values in the two headers:
    ```sh
-   curl -si https://app.example.com/healthz | head -3
+   curl -si https://app.example.com/api/v1/schema-version | head -3
    # expect: a 302 redirect to the Access sign-in, never the JSON
-   curl -si https://app.example.com/healthz \
+   curl -si https://app.example.com/api/v1/schema-version \
      -H "CF-Access-Client-Id: <client id>" -H "CF-Access-Client-Secret: <client secret>" | head -3
-   # expect: HTTP 200 and {"status": "ok", ...}
+   # expect: HTTP 200 and {"schema_version": ...}
    ```
+   Not `/healthz`: the server answers it without a login, so it would not show that the server
+   accepts the token.
 
 The token's client ID and secret go only in the extension's options on each machine (stored in
 `chrome.storage.local`, never in Chrome Sync) and wherever you keep your own secrets. They do not
@@ -171,7 +176,9 @@ This is your way back if the first run loads data you do not want, for example d
 receipts: stop the service, copy the file back over the database (and remove any leftover
 `-wal` and `-shm` files beside it), and start the service.
 
-Upgrade: `git pull` in the checkout, then `sh deploy/setup-coupon-clipper.sh` again. Reload the
+Upgrade: `git pull` in the checkout, then `sh deploy/setup-coupon-clipper.sh` again. On a host
+where ha-deploy deploys the server, that upgrades only the sidecar: see the README's "Continuous
+deployment" section. Reload the
 extension on each machine after pulling there (extension-install, "To update later").
 
 To stop everything: `rc-service coupon-clipper stop` and `rc-update del coupon-clipper`. The

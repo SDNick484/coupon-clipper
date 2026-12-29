@@ -19,6 +19,7 @@ def create_app(test_config: Mapping[str, object] | None = None) -> Flask:
     app = Flask(__name__)
     app.config.update(config.app_config(config.load_settings()))
     app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
+    app.config["COMMIT_FILE"] = health.default_commit_file()
     app.json.sort_keys = False
     if test_config:
         app.config.update(test_config)

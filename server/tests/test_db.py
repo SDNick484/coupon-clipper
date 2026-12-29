@@ -185,12 +185,9 @@ def test_connection_settings(fresh):
 
 def test_app_start_up_migrates_its_database(app, db, api):
     assert db_module.schema_version(db) == db_module.latest_version()
-    response = api.get("/healthz")
+    response = api.get("/api/v1/schema-version")
     assert response.status_code == 200
-    assert response.get_json() == {
-        "status": "ok",
-        "schema_version": db_module.latest_version(),
-    }
+    assert response.get_json() == {"schema_version": db_module.latest_version()}
 
 
 # Migration 0002: more than one store (v2 design section 6.1) ---------------------------------

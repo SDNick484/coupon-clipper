@@ -261,6 +261,10 @@ On the app host, as root, clear the store's pin as the service user (the same co
 su -s /bin/sh coupon-clipper -c '/opt/coupon-clipper/venv/bin/coupon-clipper repin --vendor target'
 ```
 
+On a host where ha-deploy deploys the server, the program is
+`/opt/coupon-clipper/current/venv/bin/python -m coupon_clipper.cli` instead of
+`/opt/coupon-clipper/venv/bin/coupon-clipper`.
+
 `--vendor` is `safeway`, `target`, or `lunardis`. It clears the pin and keeps the salt, so the
 next run that sends a fingerprint pins whichever account is signed in then. Sign in to the right
 account first, then click **Run now**. The store's `!` clears on its next run. No HTTP route can

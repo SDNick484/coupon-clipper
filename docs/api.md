@@ -3,9 +3,10 @@
 The routes the Flask server in `server/` serves. Every route added to the server gets an entry
 here in the same change, with its tests.
 
-## Auth (every route)
+## Auth (every route but `/healthz`)
 
-The server checks every request before routing, including requests for paths that don't exist:
+The server checks every request before it answers, including requests for paths that don't exist.
+The one exception is a `GET` (or `HEAD`) of [`/healthz`](#get-healthz), which answers anyone:
 
 - **From the LAN:** a request whose source address is in `COUPON_CLIPPER_TRUSTED_NETWORKS` and
   that carries no Cloudflare edge header is trusted. It needs no credentials.
@@ -35,10 +36,24 @@ Request bodies over 4 MiB are refused with 413 (a global ceiling; a route may se
 
 ### `GET /healthz`
 
-Liveness check. Opens the database.
+Liveness check, and which commit is running. Opens the database first, so a server that cannot
+answers 500. **It needs no login**, because the deployer that asks for the commit has none
+(README, "Continuous deployment"). Every caller gets the same two fields and nothing else:
 
 ```json
-{"status": "ok", "schema_version": 3}
+{"status": "ok", "commit": "0123456789abcdef0123456789abcdef01234567"}
+```
+
+`commit` is the first line of the `COMMIT` file beside the running virtualenv, which the installer
+or the deployer writes. It is read on every request, and left out when the file is missing or its
+first line is not a full SHA (40 lowercase hex digits).
+
+### `GET /api/v1/schema-version`
+
+The database's schema version (the number of the last migration applied). Behind the auth rule.
+
+```json
+{"schema_version": 3}
 ```
 
 ## Ingest
