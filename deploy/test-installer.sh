@@ -43,7 +43,8 @@ TEMPLATE="${HERE}/coupon-clipper.confd"
 CONF="${WORK}/conf"
 
 # Every key the server reads must be in the template.
-for key in COUPON_CLIPPER_DB COUPON_CLIPPER_TRUSTED_NETWORKS CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD; do
+for key in COUPON_CLIPPER_DB COUPON_CLIPPER_TRUSTED_NETWORKS COUPON_CLIPPER_LAN_HOSTS CF_ACCESS_TEAM_DOMAIN \
+	CF_ACCESS_AUD; do
 	grep -Eq "^${key}=" "${TEMPLATE}" || fail "template lacks ${key}"
 done
 ok "template has every server setting"
@@ -106,6 +107,8 @@ CC_VALUE_COUPON_CLIPPER_PORT=8791 merge_conf "${TEMPLATE}" "${WORK}/old" 2>"${WO
 [ "$(conf_get "${WORK}/old" CF_ACCESS_TEAM_DOMAIN)" = "team.example.com" ] || fail "unterminated last line was damaged"
 [ "$(conf_get "${WORK}/old" COUPON_CLIPPER_THREADS)" = 4 ] || fail "key that was only commented out was not added"
 [ "$(conf_get "${WORK}/old" COUPON_CLIPPER_BIND)" = "0.0.0.0" ] || fail "missing key was not added"
+conf_has "${WORK}/old" COUPON_CLIPPER_LAN_HOSTS || fail "COUPON_CLIPPER_LAN_HOSTS was not added on upgrade"
+[ "$(conf_get "${WORK}/old" COUPON_CLIPPER_LAN_HOSTS)" = "" ] || fail "COUPON_CLIPPER_LAN_HOSTS should be added empty"
 # The original bytes must be a prefix of the new file (apart from the newline we add).
 prefix_len=$(wc -c <"${WORK}/old.before")
 head -c "${prefix_len}" "${WORK}/old" | cmp -s - "${WORK}/old.before" || fail "existing bytes were modified"
