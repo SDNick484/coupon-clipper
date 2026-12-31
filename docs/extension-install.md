@@ -204,11 +204,11 @@ AppCard in a frame, and Chrome keeps that frame's sign-in separate from a top-le
 `appcard.com` tab, so a sign-in on lunardis.com is invisible to the extension. After signing in,
 open `https://appcard.com/app/available-coupons` and check that offers show.
 
-*Unverified:* how long an AppCard session lasts, and whether the extension's check for a sign-in
-modal matches the real one. Lunardi's has had no live extension run yet. Expect the first run to
-need watching ([`end-to-end.md`](end-to-end.md) section 21), and expect to sign in again if the
-session turns out to be short. If it is very short, the design's fallback is a different way of
-reading the session, which is a code change.
+**Expect to sign in again about every two weeks.** That is how long an AppCard session lasted
+in live runs, and running the extension does not renew it. When it ends, every Lunardi's run
+reports `signed_out` until you sign in on top-level `https://appcard.com/app/` again; a sign-in
+on lunardis.com still does not count. Reading the session from the lunardis.com embed instead is
+a code change, tracked in issue #73.
 
 ## 5. What happens next
 

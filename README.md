@@ -12,7 +12,7 @@ this week?"
 |---|---|---|
 | Safeway | Clips every allowlisted offer, keeps receipts, records price-type offers as price observations. | On by default. [`docs/safeway-api.md`](docs/safeway-api.md). |
 | Target | Imports in-store and online purchase history, and saves "Coupons to apply" offers chosen by the server's save plan, because the account holds a limited number (read from Target every run). | Off until you turn it on. Keeps a reserve of free slots for saving by hand, and never unsaves what a person saved. [`docs/target-api.md`](docs/target-api.md). |
-| Lunardi's (AppCard) | Clips every AppCard offer of the one allowed type, and imports receipts. | Off until you turn it on. Sign in on top-level `appcard.com`, not the lunardis.com embed. **Not yet run live**: session length, the sign-in modal check, and the deposit and bag line names are unverified. [`docs/appcard-api.md`](docs/appcard-api.md). |
+| Lunardi's (AppCard) | Clips every AppCard offer of the one allowed type, and imports receipts. | Off until you turn it on. Sign in on top-level `appcard.com`, not the lunardis.com embed. The session lasts about two weeks, then you sign in again. The deposit and bag line names are unverified. [`docs/appcard-api.md`](docs/appcard-api.md). |
 
 Each store runs under whichever account is signed in on its site in your Chrome, with its own
 lease, session tab, run record, and stop: one store being signed out, challenged, or on the wrong
@@ -26,9 +26,9 @@ The designs are in
 [`docs/superpowers/specs/2026-12-02-coupon-clipper-v2-design.md`](docs/superpowers/specs/2026-12-02-coupon-clipper-v2-design.md)
 (v2, Target and Lunardi's).
 
-Status: Safeway and Target run live. Lunardi's is built and merged but has had no live extension
-run yet. The server (schema, migrations, CSV import, auth, ingest and read APIs, scoring, and the
-Target save plan), the installer, the extension (all three stores), and the MCP sidecar are here.
+Status: Safeway, Target, and Lunardi's run live. The server (schema, migrations, CSV import,
+auth, ingest and read APIs, scoring, and the Target save plan), the installer, the extension (all
+three stores), and the MCP sidecar are here.
 A store price lookup is not: see `docs/safeway-api.md`. Stores with nothing to clip, and CVS,
 Walmart, and Walgreens, are out of scope for now (v2 design sections 2 and 9).
 
