@@ -167,6 +167,19 @@ export function pageReadSession() {
     } catch {
       loyaltyId = null;
     }
+    // A tab that has only just loaded can have a token
+    // before the page has written its storage. The token's own object has the store (branchId)
+    // and the loyalty number (clubCard) from the start, so they are read there when storage
+    // does not have them yet.
+    try {
+      const info = window.AB && window.AB.userInfo;
+      if (info && storeId === null && /^\d{1,10}$/.test(String(info.branchId))) storeId = String(info.branchId);
+      if (info && loyaltyId === null && typeof info.clubCard === 'string' && /^\d{6,24}$/.test(info.clubCard)) {
+        loyaltyId = info.clubCard;
+      }
+    } catch {
+      // No such global on this page: the storage values stand.
+    }
     return { ok: true, hasToken: token !== '', expiresAtMs, storeId, loyaltyId };
   } catch {
     return { ok: false };

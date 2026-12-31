@@ -57,6 +57,14 @@ replaced with a placeholder. Never commit real values.
   - Session storage has Adobe data elements for the club card number, household ID, and
     customer ID. Don't read or forward these unless a call needs them. The club card number is
     under the key `com.adobe.reactor.dataElements.user: clubCardNumber`. The receipt calls need it.
+- **The page writes that storage late.** Seen in live runs through 2026-12-30: a tab the extension
+  had just loaded showed a live token while `abJ4uCoupons` and the Adobe data
+  elements were still missing, so most scheduled runs failed with "could not find the store in
+  the page" and "could not find the loyalty number in the page". The object that holds the
+  token, `window.AB.userInfo`, also has the store as `branchId` and the club card number as
+  `clubCard`, and on a settled page both equal the storage values. The extension reads storage
+  first and falls back to these. `userInfo` also holds the name, email, and phone number: never
+  read or forward those.
 - **Coupons page path.** `/foru/coupons-deals.html` now redirects to `/loyalty/coupons-deals`.
   The extension opens the new path.
 

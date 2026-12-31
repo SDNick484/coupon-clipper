@@ -421,11 +421,15 @@ function fakeJwt(claims) {
 
 // Runs pageReadSession from its source text alone, with a fake page around it. `win` is the
 // page's window (its globals); omit it to model a page without them.
-function readInFakePage({ win, cookie = 'other=1' } = {}) {
+// `storage: false` models a page that has not written its storage yet (a tab just opened in the
+// background): no cached offer gallery and no Adobe data elements.
+function readInFakePage({ win, cookie = 'other=1', storage = true } = {}) {
   const page = {
     document: { cookie },
-    localStorage: { getItem: () => JSON.stringify({ storeId: '9999' }) },
-    sessionStorage: { length: 1, key: () => 'com.adobe.reactor.dataElements.user: clubCardNumber', getItem: () => '"1234567890"' },
+    localStorage: { getItem: () => (storage ? JSON.stringify({ storeId: '9999' }) : null) },
+    sessionStorage: storage
+      ? { length: 1, key: () => 'com.adobe.reactor.dataElements.user: clubCardNumber', getItem: () => '"1234567890"' }
+      : { length: 0, key: () => null, getItem: () => null },
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),
   };
   const params = ['document', 'localStorage', 'sessionStorage', 'atob'];
@@ -449,6 +453,31 @@ test('in the page: the session token is the SWY_SHOP_TOKEN global, with its exp 
   assert.deepEqual(Object.keys(raw).sort(), ['expiresAtMs', 'hasToken', 'loyaltyId', 'ok', 'storeId']);
   assert.doesNotMatch(JSON.stringify(raw), /eyJ/);
   assert.deepEqual(normalizeSession(raw, NOW), { signedIn: true, storeId: '9999', loyaltyId: '1234567890' });
+});
+
+test('in the page: before the page writes its storage, the store and loyalty number come from the token global', () => {
+  // Seen live (2026-12-30): scheduled runs read a token and then failed with "could not find the
+  // store in the page" and "could not find the loyalty number in the page". The token's own
+  // object, window.AB.userInfo, has both as soon as it has the token.
+  const exp = Math.floor(NOW / 1000) + 600;
+  const userInfo = { SWY_SHOP_TOKEN: fakeJwt({ exp }), branchId: '9998', clubCard: '2234567890' };
+  const early = readInFakePage({ win: { AB: { userInfo } }, storage: false });
+  assert.deepEqual(normalizeSession(early, NOW), { signedIn: true, storeId: '9998', loyaltyId: '2234567890' });
+  assert.deepEqual(Object.keys(early).sort(), ['expiresAtMs', 'hasToken', 'loyaltyId', 'ok', 'storeId']);
+
+  // A numeric store is read too.
+  const numeric = readInFakePage({ win: { AB: { userInfo: { ...userInfo, branchId: 9998 } } }, storage: false });
+  assert.equal(numeric.storeId, '9998');
+
+  // The page's storage wins when it is there, as before.
+  const settled = readInFakePage({ win: { AB: { userInfo } } });
+  assert.deepEqual(normalizeSession(settled, NOW), { signedIn: true, storeId: '9999', loyaltyId: '1234567890' });
+
+  // Values of the wrong shape are not used: no store and no loyalty number, as before.
+  for (const bad of [{ branchId: '', clubCard: '' }, { branchId: 'store', clubCard: '12345' }, { branchId: {}, clubCard: 1234567890 }, {}]) {
+    const raw = readInFakePage({ win: { AB: { userInfo: { SWY_SHOP_TOKEN: fakeJwt({ exp }), ...bad } } }, storage: false });
+    assert.deepEqual(normalizeSession(raw, NOW), { signedIn: true, storeId: null, loyaltyId: null }, JSON.stringify(bad));
+  }
 });
 
 test('in the page: the token falls back to the user-session service global, then the cookie', () => {
