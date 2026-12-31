@@ -1,6 +1,6 @@
 """Runtime settings, read from the environment and from /etc/conf.d/coupon-clipper.
 
-Instance values (team domain, AUD tag, LAN ranges, paths) never live in tracked files. The
+Instance values (team domain, AUD tag, LAN ranges and names, paths) never live in tracked files. The
 OpenRC conf.d file is the usual home for them; an environment variable of the same name wins
 over the file. ``COUPON_CLIPPER_CONF`` points at a different file (tests use this).
 """
@@ -21,6 +21,9 @@ DEFAULTS: dict[str, str | None] = {
     # Comma-separated CIDR ranges whose direct requests are trusted (the LAN). Loopback only
     # by default: the installer writes the real LAN range into conf.d.
     "COUPON_CLIPPER_TRUSTED_NETWORKS": "127.0.0.0/8,::1/128",
+    # Comma-separated host names the server answers to on the LAN (the Host header of a trusted
+    # request). localhost and IP addresses are always allowed, so unset means "those only".
+    "COUPON_CLIPPER_LAN_HOSTS": None,
     # Cloudflare Access team domain, for example "team.cloudflareaccess.com".
     "CF_ACCESS_TEAM_DOMAIN": None,
     # Access application AUD tag. Comma-separated if more than one application fronts the app.
@@ -71,6 +74,7 @@ def app_config(settings: Mapping[str, str | None]) -> dict[str, object]:
     return {
         "DATABASE": settings["COUPON_CLIPPER_DB"],
         "TRUSTED_NETWORKS": settings["COUPON_CLIPPER_TRUSTED_NETWORKS"],
+        "LAN_HOSTS": settings["COUPON_CLIPPER_LAN_HOSTS"],
         "CF_ACCESS_TEAM_DOMAIN": settings["CF_ACCESS_TEAM_DOMAIN"],
         "CF_ACCESS_AUD": settings["CF_ACCESS_AUD"],
     }

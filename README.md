@@ -131,11 +131,30 @@ The server reads these from the environment, falling back to `/etc/conf.d/coupon
 |---|---|---|
 | `COUPON_CLIPPER_DB` | `/var/lib/coupon-clipper/coupon-clipper.db` | SQLite database file. |
 | `COUPON_CLIPPER_TRUSTED_NETWORKS` | `127.0.0.0/8,::1/128` | Comma-separated CIDR ranges trusted without credentials: your LAN plus loopback. Keep loopback in the list, because the MCP sidecar calls the server on localhost. |
+| `COUPON_CLIPPER_LAN_HOSTS` | unset | Comma-separated host names the server is reached by on the LAN, without ports, for example `apphost.example.com`. A trusted request must carry one of them, `localhost`, or an IP address as its `Host` header, or it gets a 403. Unset allows only `localhost` and IP addresses. |
 | `CF_ACCESS_TEAM_DOMAIN` | unset | Cloudflare Access team domain, for example `team.cloudflareaccess.com`. |
 | `CF_ACCESS_AUD` | unset | AUD tag of the Access application in front of the server. Comma-separated if there are several. |
 
 With either Access setting unset, requests through the tunnel are refused and the LAN still
 works. The v2 release added no server settings.
+
+`COUPON_CLIPPER_LAN_HOSTS` closes a DNS rebinding hole: without the check, a hostile web page
+open in a browser on the LAN could point its own hostname at the server and be trusted as the
+LAN. An install from before the setting existed keeps working wherever the server is reached by
+IP address (`http://192.0.2.10:8790`) or as `localhost`, which covers the MCP sidecar and the
+installer. If any machine reaches it by name (`http://apphost.example.com:8790`), add that name
+once on the app host, or that machine gets a 403 that names the setting, and the server's log
+has one line per refused name (for the first 20 different names after a start):
+
+```sh
+vim /etc/conf.d/coupon-clipper
+# COUPON_CLIPPER_LAN_HOSTS="apphost.example.com"
+rc-service coupon-clipper restart
+```
+
+The installer adds the empty key to an existing conf.d file the next time it runs, and never
+changes a value. Requests through the tunnel are not checked this way: they need an Access
+identity whatever their Host.
 
 ### Extension settings
 
@@ -175,8 +194,8 @@ no compiler and no worker processes, which suits a 2-core, 3 GB host. The instal
 itself; it is not a dependency of the package, so the test suite does not need it.
 
 **Config.** `deploy/deploy.env` (git-ignored; the committed `deploy.env.example` shows the
-shape) can hold the LAN range, the Cloudflare Access team domain and AUD tag, and a bind
-address or port. A value there is used only when the matching key is missing from
+shape) can hold the LAN range, the server's LAN host names, the Cloudflare Access team domain and AUD
+tag, and a bind address or port. A value there is used only when the matching key is missing from
 `/etc/conf.d/coupon-clipper`. Without it, the conf.d file gets safe defaults: loopback trusted,
 Access settings empty. Add the LAN range afterwards with vim, following the comment in the file,
 and keep the loopback entries because the MCP sidecar calls the server on localhost. Then

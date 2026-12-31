@@ -102,7 +102,7 @@ below to the service, which cannot read the file itself. The server's own settin
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `COUPON_CLIPPER_URL` | `http://127.0.0.1:<server port>` | Where the sidecar reaches the server. The server must trust loopback: keep `127.0.0.0/8` in `COUPON_CLIPPER_TRUSTED_NETWORKS`. |
+| `COUPON_CLIPPER_URL` | `http://127.0.0.1:<server port>` | Where the sidecar reaches the server. The server must trust loopback: keep `127.0.0.0/8` in `COUPON_CLIPPER_TRUSTED_NETWORKS`. Use an IP address or `localhost` here; any other name must be in the server's `COUPON_CLIPPER_LAN_HOSTS`. |
 | `MCP_HTTP_BIND` | `127.0.0.1` | Where the sidecar listens. The tunnel route points here. Any other address is refused without the Access settings. |
 | `MCP_HTTP_PORT` | a free port, picked at install | Never the server's port. The installer checks `ss`, `docker ps`, and the ports known to be taken, scanning up from 8830. |
 | `MCP_HTTP_PATH` | `/coupon-clipper/mcp` | Endpoint path. The tunnel does not strip the prefix. |

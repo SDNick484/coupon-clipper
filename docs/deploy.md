@@ -29,6 +29,7 @@ matter for the server:
 | Key | Example | What it does |
 |---|---|---|
 | `COUPON_CLIPPER_LAN_RANGE` | `192.0.2.0/24` | Your LAN range. Requests from it, with no Cloudflare header, are trusted without credentials. The installer adds the loopback ranges itself. |
+| `COUPON_CLIPPER_LAN_HOSTS` | `apphost.example.com` | The name(s) machines on the LAN use for the app host, comma-separated, without ports. Leave it out if they all use its IP address. |
 | `CF_ACCESS_TEAM_DOMAIN` | `team.example.cloudflareaccess.com` | Your Access team domain. Needed for requests through the tunnel. |
 | `CF_ACCESS_AUD` | the application's AUD tag | From section 3 below, so you may need to come back to this. |
 | `COUPON_CLIPPER_PORT` | unset | Leave unset: the installer picks the first free port from 8790 up, after checking `ss -ltnp` and `docker ps`. |
@@ -60,8 +61,10 @@ rc-service coupon-clipper restart
 Then, from the laptop or desktop on the same LAN, open `http://192.0.2.10:8790/` (your address
 and port) in Chrome. You should see the status page. (`/healthz` is no test of this: it answers
 anyone.) If the connection is refused or times out, the bind address is `127.0.0.1` in conf.d, or a
-firewall on the app host is in the way. If you get JSON with a 401 or 403 error instead, your
-machine's address is not inside `COUPON_CLIPPER_TRUSTED_NETWORKS`.
+firewall on the app host is in the way. If you get JSON with a 401 error instead, your
+machine's address is not inside `COUPON_CLIPPER_TRUSTED_NETWORKS`. If you get a 403 that says
+`Host not allowed`, you opened the server by a name it does not know: use its IP address, or add
+the name to `COUPON_CLIPPER_LAN_HOSTS` in conf.d and restart (README, "Settings").
 
 ### Import the existing CSV, if you have one
 
@@ -157,6 +160,8 @@ The queue is why a laptop that is away and has no token set is not a disaster. I
 the "one address everywhere" setup is the better default: nothing queues.
 
 The LAN address needs the machine's address to fall inside `COUPON_CLIPPER_TRUSTED_NETWORKS`.
+If the LAN URL uses a name instead of an IP address (`http://apphost.example.com:8790`), that
+name must be in `COUPON_CLIPPER_LAN_HOSTS`.
 The public address needs the Access settings in section 3. Whichever you use, Chrome asks for
 permission to that origin when you click **Save**, as described in
 [`extension-install.md`](extension-install.md).

@@ -344,7 +344,7 @@ prepare_conf_values() {
 		CC_VALUE_COUPON_CLIPPER_TRUSTED_NETWORKS="127.0.0.0/8,::1/128,${COUPON_CLIPPER_LAN_RANGE}"
 		export CC_VALUE_COUPON_CLIPPER_TRUSTED_NETWORKS
 	fi
-	for _key in CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD; do
+	for _key in COUPON_CLIPPER_LAN_HOSTS CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD; do
 		eval "_val=\${${_key}:-}"
 		if [ -n "${_val}" ] && ! conf_has "${CC_CONF_FILE}" "${_key}"; then
 			check_safe_value "${_key}" "${_val}"

@@ -411,7 +411,10 @@ It's read-only, and it's the only page (*my call*, for debugging and trust).
 
 **Auth.** This follows the owner's pattern: LAN requests are trusted, and anything arriving
 through the tunnel needs a Cloudflare Access identity (an email one-time PIN session or a
-service token). The server reads the identity from the Access JWT.
+service token). The server reads the identity from the Access JWT. A LAN request is trusted only
+when its `Host` header is `localhost`, an IP address, or a name the owner listed
+(`COUPON_CLIPPER_LAN_HOSTS`), so a web page on another site cannot reach the server through a
+LAN browser by DNS rebinding.
 
 The extension uses the LAN URL at home. Away from home it uses the public hostname with an
 Access service token, set in options. That token's Access policy should cover this app only.

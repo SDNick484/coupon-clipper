@@ -9,7 +9,12 @@ The server checks every request before it answers, including requests for paths 
 The one exception is a `GET` (or `HEAD`) of [`/healthz`](#get-healthz), which answers anyone:
 
 - **From the LAN:** a request whose source address is in `COUPON_CLIPPER_TRUSTED_NETWORKS` and
-  that carries no Cloudflare edge header is trusted. It needs no credentials.
+  that carries no Cloudflare edge header is trusted. It needs no credentials, but its `Host`
+  header must name the server: `localhost`, an IP address literal (`192.0.2.10`, `[::1]`), or a
+  name listed in `COUPON_CLIPPER_LAN_HOSTS`. The port is ignored, the comparison is
+  case-insensitive, and one trailing dot is dropped. A missing or malformed `Host`, or any other
+  name, is refused with a 403: that is what stops a page on another site from reaching the
+  server through a LAN browser by DNS rebinding. `X-Forwarded-Host` is not read.
 - **Through the tunnel:** a request carrying `Cf-Ray`, `Cf-Connecting-Ip`, or
   `Cf-Access-Jwt-Assertion` came through Cloudflare, whatever its source address (cloudflared
   runs in host network mode, so it connects from loopback). It needs a valid Cloudflare Access
@@ -28,6 +33,7 @@ Refusals are JSON:
 | 401 | `{"error": "Cloudflare Access identity required"}` | No `Cf-Access-Jwt-Assertion` header. |
 | 403 | `{"error": "invalid Cloudflare Access identity"}` | Bad signature, wrong `aud` or `iss`, expired, unknown key, or the certs could not be fetched. |
 | 403 | `{"error": "Access identity has neither an email nor a service token"}` | Valid token without either claim. |
+| 403 | `{"error": "Host not allowed: use the server's IP address, or add this host name to COUPON_CLIPPER_LAN_HOSTS on the app host"}` | A request from a trusted address, with no Cloudflare header, whose `Host` is not `localhost`, an IP address, or a name in `COUPON_CLIPPER_LAN_HOSTS`. |
 | 403 | `{"error": "Access is not configured on this server"}` | `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is unset. LAN requests still work. |
 
 Request bodies over 4 MiB are refused with 413 (a global ceiling; a route may set a lower one).

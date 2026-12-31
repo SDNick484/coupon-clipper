@@ -6,7 +6,12 @@ The rule, applied to every request before it reaches a view:
   every proxied request (``Cf-Ray``, ``Cf-Connecting-Ip``) or an Access assertion. cloudflared
   runs in host network mode, so tunnel traffic reaches the app from loopback or the host's own
   LAN address; the source address alone cannot tell it apart.
-* A request **not** from the tunnel whose source address is in ``TRUSTED_NETWORKS`` is trusted.
+* A request **not** from the tunnel whose source address is in ``TRUSTED_NETWORKS`` is trusted,
+  if its ``Host`` header names this server: ``localhost``, an IP address literal, or a name in
+  ``LAN_HOSTS``. Any other Host is refused with a 403. This is the defence against DNS rebinding:
+  a hostile page open in a browser on the LAN can point its own hostname at the server's address,
+  and the browser then sends requests from a trusted address, but with that hostname as Host. An
+  IP literal is never such a name (a browser does no DNS lookup for one), so those need no entry.
 * Everything else needs a valid Access JWT in ``Cf-Access-Jwt-Assertion``: RS256, signed by a
   key from the team's ``/cdn-cgi/access/certs``, with our AUD tag and the team as issuer. Both
   email one-time PIN sessions (``email`` claim) and service tokens (``common_name`` claim) pass.
@@ -21,6 +26,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -37,6 +43,16 @@ TUNNEL_HEADERS = ("Cf-Ray", "Cf-Connecting-Ip", ASSERTION_HEADER)
 # to this set is a security decision: health.healthz gives its status and the commit, no more.
 PUBLIC_ENDPOINTS = frozenset({"health.healthz"})
 CLOCK_LEEWAY_SECONDS = 30
+# The setting behind ``LAN_HOSTS``, named in the refusal and in the log line for the owner.
+LAN_HOSTS_SETTING = "COUPON_CLIPPER_LAN_HOSTS"
+# Host names always allowed on the LAN branch. IP literals (loopback included) are allowed too.
+LOOPBACK_NAMES = frozenset({"localhost"})
+# A DNS name as a browser sends it: lowercase labels of letters, digits, "-" and "_".
+_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+_HOST_NAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
+_MAX_HOST_NAME = 253
+# How many different refused Hosts get a log line. The Host is the caller's text, so cap it.
+_MAX_LOGGED_HOSTS = 20
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -100,6 +116,95 @@ def is_trusted_address(remote_addr: str | None, networks: list[Network]) -> bool
     return any(address.version == net.version and address in net for net in networks)
 
 
+def parse_host(value: str | None) -> str | None:
+    """The host of a ``Host`` header value: lowercase, port removed. None when missing or malformed.
+
+    ``[::1]:8790`` gives ``::1`` (an IPv6 address must be in brackets, as HTTP requires), and one
+    trailing dot is dropped from a name. Anything else that is not a plain name or address (a
+    list of hosts, userinfo, a path, a bad port, spaces inside) is malformed.
+    """
+    if value is None:
+        return None
+    text = value.strip().lower()
+    if text.startswith("["):
+        literal, bracket, port = text[1:].partition("]")
+        # No zone id ("%eth0"): a browser never sends one, and its text would be free-form.
+        if not bracket or "%" in literal or (port and not _is_port(port[1:], port[0])):
+            return None
+        try:
+            return str(ipaddress.IPv6Address(literal))
+        except ValueError:
+            return None
+    host, colon, port = text.partition(":")
+    if colon and not _is_port(port, colon):
+        return None
+    host = host.removesuffix(".")
+    if len(host) > _MAX_HOST_NAME or not _HOST_NAME.fullmatch(host):
+        return None
+    return host
+
+
+def _is_port(digits: str, separator: str) -> bool:
+    return separator == ":" and digits.isascii() and digits.isdigit() and len(digits) <= 5
+
+
+def is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def parse_hosts(value: str | list[str] | None) -> frozenset[str]:
+    """The ``LAN_HOSTS`` setting as a set of host names. A bad entry is logged and left out."""
+    if not value:
+        return frozenset()
+    items = value.split(",") if isinstance(value, str) else value
+    hosts = set()
+    for item in items:
+        if not item.strip():
+            continue
+        host = parse_host(item)
+        if host is None:
+            log.warning("ignoring a %s entry that is not a host name: %r", LAN_HOSTS_SETTING, item)
+        else:
+            hosts.add(host)
+    return frozenset(hosts)
+
+
+def is_allowed_lan_host(host: str | None, hosts: frozenset[str]) -> bool:
+    """May a request with this (parsed) Host be trusted by its address? See the module docstring."""
+    if host is None:
+        return False
+    return host in LOOPBACK_NAMES or host in hosts or is_ip_literal(host)
+
+
+def _check_lan_host(req: Request, state: dict) -> None:
+    """Refuse a LAN request whose Host is not ours. Logs each refused Host once, up to a cap."""
+    host = parse_host(req.headers.get("Host"))
+    if is_allowed_lan_host(host, state["lan_hosts"]):
+        return
+    logged = state["refused_hosts"]
+    if host not in logged and len(logged) < _MAX_LOGGED_HOSTS:
+        logged.add(host)
+        if host is None:
+            log.warning("refusing LAN request: the Host header is missing or malformed")
+        else:
+            # A refused host is never an address, so it matched _HOST_NAME: safe to log as is.
+            log.warning(
+                "refusing LAN request: Host %s is not allowed. If that is this server's name, "
+                "add it to %s (a missing setting allows only localhost and IP addresses)",
+                host,
+                LAN_HOSTS_SETTING,
+            )
+    raise AuthError(
+        403,
+        "Host not allowed: use the server's IP address, "
+        f"or add this host name to {LAN_HOSTS_SETTING} on the app host",
+    )
+
+
 def verify_access_jwt(
     token: str, *, team_domain: str, audience: list[str], key_source: KeySource
 ) -> dict:
@@ -127,6 +232,7 @@ def authenticate(req: Request) -> Identity:
     state = current_app.extensions["coupon_clipper_auth"]
     networks = state["trusted_networks"]
     if not is_tunnel_request(req) and is_trusted_address(req.remote_addr, networks):
+        _check_lan_host(req, state)
         return Identity("lan")
 
     token = req.headers.get(ASSERTION_HEADER)
@@ -186,6 +292,8 @@ def init_app(app: Flask) -> None:
         key_source = _default_key_source(team_domain)
     app.extensions["coupon_clipper_auth"] = {
         "trusted_networks": parse_networks(app.config.get("TRUSTED_NETWORKS")),
+        "lan_hosts": parse_hosts(app.config.get("LAN_HOSTS")),
+        "refused_hosts": set(),
         "key_source": key_source,
     }
     app.before_request(_enforce)

@@ -28,6 +28,14 @@ COUPON_CLIPPER_DB="/var/lib/coupon-clipper/coupon-clipper.db"
 # loopback does not open the tunnel.
 COUPON_CLIPPER_TRUSTED_NETWORKS="127.0.0.0/8,::1/128"
 
+# Comma-separated host names this server is reached by on the LAN, without ports, for example:
+#   COUPON_CLIPPER_LAN_HOSTS="apphost.example.com,apphost"
+# A trusted (LAN or loopback) request must carry one of these, localhost, or an IP address as its
+# Host header, or it is refused with a 403. That stops a hostile web page from reaching the
+# server through a browser on the LAN (DNS rebinding). Leave it empty if every machine uses the
+# server's IP address, as in http://192.0.2.10:8790. Requests through the tunnel are not affected.
+COUPON_CLIPPER_LAN_HOSTS=""
+
 # Cloudflare Access team domain, for example "team.example.cloudflareaccess.com". With this or
 # the AUD tag empty, requests through the tunnel are refused and the LAN still works.
 CF_ACCESS_TEAM_DOMAIN=""
