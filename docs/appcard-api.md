@@ -15,7 +15,7 @@ number, branch ID, and receipt IDs, is replaced with a placeholder. Never commit
   appcard.com tab, and the reverse.
 - Signing in on top-level `https://appcard.com/app/` (phone number plus a texted or called code)
   gives a session the extension can use from an appcard.com tab. That is what the capture used.
-  How long that session lasts is unknown; the first live runs will tell.
+  That session lasts about two weeks (see "Measured since the capture").
 - The extension never enters the phone number or the code. A signed-out run reports
   `signed_out` and stops, as with Safeway.
 
@@ -157,14 +157,25 @@ GET /baseapi/1.0/merchant/<m>/receipts/<id>?authenticationToken=<token>
   `effectiveDate`, `ends_at` from `expireDate` (local times, a bare date expires at the end of
   its day), `redemption_limit` from `redemptionLimitPerTransaction`, and `upc_list` from `upcList`.
 
+## Measured since the capture
+
+- **The session lasts about two weeks.** Scheduled runs were clean from 2026-12-04 to
+  2026-12-16, and every run from 2026-12-17 on reported `signed_out`. The sign-in time was not
+  recorded, so the length is between 12 and 14 days. Nothing the extension does renews it: runs
+  every six hours did not keep it alive.
+- **What a signed-out page looks like** (seen 2026-12-30). `/app/available-coupons` rewrites its
+  own URL to `/app/available-coupons(modal:login/phone)`, sets the title to `Phone - AppCard`,
+  and opens a `role="dialog"` element with the class `modal show` and the text "Sign Up or Log In
+  to your account". The page makes no `baseapi` call, so it shows no merchant, token, or branch.
+- **The sign-in modal check matches the real modal**, through its "log in" text. The phone field
+  half of the check did not match: the dialog has no `input[type="tel"]`.
+- **A sign-in on lunardis.com does not help**, as the partitioning above predicts: the owner
+  signed in inside the embed, and the next runs still reported `signed_out`. Using the embed's
+  session is the fallback in v2 design 5.5, tracked in issue #73.
+
 ## Still to record
 
-1. **How long the session lasts.** Scheduled runs will show it: a run that finds the page signed
-   out reports `signed_out`. If it is short, the fallback is a content script in the lunardis.com
-   iframe (v2 design 5.5).
-2. **The sign-in modal check.** It looks for a visible dialog with a phone field or "sign in"
-   text; the real modal was not seen.
-3. **The already-clipped answer** to a repeated activate (a failure whose message says "already
+1. **The already-clipped answer** to a repeated activate (a failure whose message says "already
    clipped" or "activated" is treated as success), and whether an activate of an alcohol offer
    needs anything more.
-4. **The names of type 209 lines** (deposits, bags), to see whether the non-product rule flags them.
+2. **The names of type 209 lines** (deposits, bags), to see whether the non-product rule flags them.
